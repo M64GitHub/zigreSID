@@ -37,6 +37,8 @@ The generated audio can be played in real-time or exported as high-quality `.wav
   
 - **Fully Integrated in Zig** – A seamless Zig-native implementation, making SID emulation more accessible than ever!
   
+- **Raster and CIA Timing** – Plays `.sid` tunes at their own speed: once per frame, multispeed, or any tempo set with a CIA timer.
+
 - **Powered by reSID** – Uses the proven reSID C++ library for high-quality sound emulation. ([reSID on GitHub](https://github.com/daglem/reSID))
   
 - **Powered by zig64** – A high-accuracy C64 emulator core written in Zig. ([zig64 on GitHub](https://github.com/M64GitHub/zig64))
@@ -212,6 +214,7 @@ Each example is built automatically and placed in `zig-out/bin/`.
 | `siddump-wav-writer`        | Generate a SID-based PCM buffer and save it as a `.wav` file.                   | `src/examples/wav-writer-example.zig`              |
 | `sid-render-audio`          | Generate a raw SID PCM buffer and play it directly using `SDL_QueueAudio()`.    | `src/examples/render-audio-example.zig`            |
 | `sid-dump`                  | Convert `.sid` files into SID register dumps for further processing.             | `src/examples/sidfile-dump.zig`                    |
+| `zigreSID-play-sidfile`     | Play a `.sid` file in real time, with 6510 CPU emulation.                       | `src/examples/sid-player.zig`                      |
 
 ### **Where to Find the Executables?**
 After building the project, the compiled executables are placed in:
@@ -461,6 +464,7 @@ This project bridges the gap between C++, C, and Zig:
 - **SID dumps** contain SID register values representing audio frames.
 - The player receives a dump via the `setDmp()` function
 - For each virtual PAL frame (50.125 Hz, synchronized to a virtual vertical sync), the **player** reads a set of **25 SID register values** from the dump.  
+- For dumps with another rate (CIA timed tunes), call `sid.setFrameRate(hz)` before playback.  
 - These registers are bulk-written to the reSID engine using `writeRegs()`.  
 - The **`fillAudioBuffer()`** function clocks the reSID engine internally, generating audio samples that form the audio buffer.  
 
@@ -538,6 +542,34 @@ This project bridges the gap between C++, C, and Zig:
   ```zig
   const regs = sid.getRegs(); // Returns [25]u8 array
   ```  
+
+#### About the **SidPlayer**: raster and CIA timing
+A `.sid` tune is played by calling its play routine again and again. Most tunes do this once per video frame (50.125 Hz on PAL). Others use a **CIA timer**, for multispeed (100 Hz, 200 Hz, ...) or for a free tempo. `SidPlayer` handles both, and tells you when the next call is due:
+
+```zig
+var player = try SidPlayer.init(allocator, sid_file);
+try player.sidInit(0);
+
+while (playing) {
+    try player.sidPlay(); // one call of the play routine
+    const registers = player.c64.sid.getRegisters();
+    // ... use the registers, then wait this many C64 clock cycles:
+    const cycles = player.cyclesToNextPlay();
+}
+```
+
+- `cyclesToNextPlay()`: C64 cycles until the next call. Read it after **every** `sidPlay()`, since some tunes change their tempo while they play.
+- `playRate()`: the same as calls per second. `clockRate()`: the C64 clock (PAL or NTSC, depending on the tune).
+
+**Dumps of CIA timed tunes** have one frame (25 bytes) per play call. The dump itself has no timing information, so `sid-dump` prints the rate it has to be played at:
+
+```
+[EXE] Play rate: 100.249 Hz (9828 C64 cycles per frame)
+```
+
+To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` first. On your own hardware, set your timer to this rate.
+
+**Tunes without a play address** install their own interrupt handler. They work if they are driven by one raster interrupt per frame and/or the timers of CIA 1. Not supported yet: several raster interrupts per frame, NMI (sample) playback, and tunes whose init routine never returns, which is the case for many RSID files. `sidInit()` returns an error for the last group.
 
 <br>
 

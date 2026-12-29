@@ -38,6 +38,11 @@ int ReSID_getSamplingRate(ReSID *resid)
     return resid->GetSamplingRate();
 }
 
+void ReSID_setFrameRate(ReSID *resid, double hz)
+{
+    resid->SetFrameRate(hz);
+}
+
 void ReSID_writeRegs(ReSID *resid, unsigned char *regs, int len)
 {
     resid->WriteRegs(regs, len);

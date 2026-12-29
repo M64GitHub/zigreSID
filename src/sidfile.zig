@@ -58,6 +58,7 @@ pub const SidFile = struct {
         self.header.start_song = toBigEndianU16(self.header.start_song);
         self.header.version = toBigEndianU16(self.header.version);
         self.header.speed = toBigEndianU32(self.header.speed);
+        self.header.flags = toBigEndianU16(self.header.flags);
         self.loaded = true;
     }
 
@@ -81,6 +82,24 @@ pub const SidFile = struct {
 
     pub fn getId(self: *SidFile) []const u8 {
         return @as([*]const u8, @ptrCast(&self.header.id))[0..4]; // Convert to slice
+    }
+
+    pub fn isRsid(self: *const SidFile) bool {
+        return self.header.id[0] == 'R';
+    }
+
+    /// true: the song (0-based) is timed by CIA 1 timer A,
+    /// false: it plays once per video frame.
+    pub fn isCiaTimed(self: *const SidFile, song: u16) bool {
+        // one bit per song, the last bit also counts for all songs above 32
+        const bit: u5 = @intCast(@min(song, 31));
+        return (self.header.speed >> bit) & 1 == 1;
+    }
+
+    /// Tunes made for NTSC only. Unknown and "PAL and NTSC" count as PAL.
+    pub fn isNtsc(self: *const SidFile) bool {
+        // version 1 has no flags, there the tune data starts at this place
+        return self.header.version >= 2 and (self.header.flags >> 2) & 3 == 2;
     }
 
     pub fn getName(self: *SidFile) []const u8 {

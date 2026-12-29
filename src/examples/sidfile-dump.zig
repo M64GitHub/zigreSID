@@ -29,7 +29,9 @@ fn printUsage() void {
         \\Required arguments:
         \\  <SID file>      Path to input .sid file
         \\  <output dump>   Path for output dump file (.dmp or .csv)
-        \\  <frames>        Number of frames to capture (50 frames ≈ 1 second at PAL rate)
+        \\  <frames>        Number of frames to capture, one per call of the play routine
+        \\                  (50 frames ≈ 1 second at PAL rate, CIA timed tunes have their
+        \\                  own rate, which is printed)
         \\
         \\Options:
         \\  --debug         Print register values for each frame during capture
@@ -80,12 +82,42 @@ pub fn main() !void {
 
     // loop call sid play, fill the dump
     try stdout.print("[EXE] looping sid play()\n", .{});
+    var cycles_total: u64 = 0;
+    var cycles_min: u32 = std.math.maxInt(u32);
+    var cycles_max: u32 = 0;
     for (0..args.max_frames) |frame| {
         try player.sidPlay();
+        const cycles = player.cyclesToNextPlay();
+        cycles_total += cycles;
+        // the first call may still set up the timer
+        if (frame > 0) {
+            cycles_min = @min(cycles_min, cycles);
+            cycles_max = @max(cycles_max, cycles);
+        }
         const sid_registers = player.c64.sid.getRegisters();
         @memcpy(sid_dump[frame * 25 .. frame * 25 + 25], sid_registers[0..]);
         if (args.dbg_enabled)
             hexDumpRegisters(frame, &sid_registers);
+    }
+
+    // a dump has no timing information: tell the rate it has to be played at
+    if (cycles_total > 0) {
+        const frames: f64 = @floatFromInt(args.max_frames);
+        const seconds = @as(f64, @floatFromInt(cycles_total)) /
+            player.clockRate();
+        if (cycles_min >= cycles_max) {
+            try stdout.print(
+                "[EXE] Play rate: {d:.3} Hz ({d} C64 cycles per frame)\n",
+                .{ player.playRate(), player.cyclesToNextPlay() },
+            );
+        } else {
+            try stdout.print(
+                "[EXE] Play rate: {d:.3} Hz on average. This tune changes it " ++
+                    "while playing ({d} to {d} C64 cycles per frame)\n",
+                .{ frames / seconds, cycles_min, cycles_max },
+            );
+        }
+        try stdout.print("[EXE] Length: {d:.1} seconds\n", .{seconds});
     }
 
     if (args.csv_enabled) {

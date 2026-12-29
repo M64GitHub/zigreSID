@@ -8,6 +8,8 @@ const Sid = ReSid.Sid;
 const SidFile = ReSid.SidFile;
 const SidPlayer = ReSid.SidPlayer;
 
+const sampling_rate = 44100;
+
 // Context for audio generation
 const AudioContext = struct {
     sid: Sid,
@@ -16,9 +18,10 @@ const AudioContext = struct {
 
     // Single buffer for audio
     buffer: [4096]i16,
-    buf_ptr_next: [*]i16,
     buf_ready: bool,
 
+    // samples to generate until the next play call is due
+    samples_to_play: f64,
     frame_counter: u64,
     playing: bool,
 };
@@ -27,51 +30,54 @@ var stdout_buffer: [1024]u8 = undefined;
 var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
 const stdout = &stdout_writer.interface;
 
-fn playerThreadFunc(ctx: *AudioContext) !void {
-    const cycles_per_sample = 985248 / 44100; // PAL clock / sample rate
-    const samples_per_frame = 880; // 44100 / 50.125 = 879.8 ≈ 880
-    var buffer_pos: usize = 0;
+/// Fills the audio buffer. Calls the play routine of the tune whenever it is
+/// due, so it works for any play rate.
+fn fillBuffer(ctx: *AudioContext) !void {
+    const samples_per_cycle = sampling_rate / ctx.sid_player.clockRate();
+    var pos: usize = 0;
 
-    while (ctx.playing) {
-        // Call sidPlay to update SID registers (happens at 50.125Hz)
-        ctx.sid_player.sidPlay() catch |err| {
-            try stdout.print("[PLAYER] sidPlay error: {}\n", .{err});
-            ctx.playing = false;
-            return;
-        };
+    while (pos < ctx.buffer.len) {
+        if (ctx.samples_to_play < 1) {
+            try ctx.sid_player.sidPlay();
+            var registers = ctx.sid_player.c64.sid.getRegisters();
+            ctx.sid.writeRegs(&registers);
 
-        // Get updated registers from C64 SID
-        const registers = ctx.sid_player.c64.sid.getRegisters();
-
-        // Write them to our audio Sid and generate one frame of audio
-        ctx.sid.writeRegs(@constCast(&registers));
-
-        // Generate samples directly into buffer
-        ctx.mutex.lock();
-        _ = ctx.sid.clock(
-            cycles_per_sample * samples_per_frame,
-            ctx.buf_ptr_next[buffer_pos .. buffer_pos + samples_per_frame],
-        );
-        buffer_pos += samples_per_frame;
-
-        // If buffer is full, mark as ready and wait for SDL to consume
-        if (buffer_pos >= 4096) {
-            ctx.buf_ready = true;
-            buffer_pos = 0;
-
-            // Wait until SDL consumes the buffer
-            ctx.mutex.unlock();
-            while (ctx.buf_ready and ctx.playing) {
-                std.Thread.sleep(1 * std.time.ns_per_ms);
-            }
-            ctx.mutex.lock();
+            const cycles: f64 =
+                @floatFromInt(ctx.sid_player.cyclesToNextPlay());
+            ctx.samples_to_play += cycles * samples_per_cycle;
+            ctx.frame_counter += 1;
+            continue;
         }
 
-        ctx.frame_counter += 1;
-        ctx.mutex.unlock();
+        const due: usize = @intFromFloat(ctx.samples_to_play);
+        const samples = @min(due, ctx.buffer.len - pos);
+        // more cycles than needed (22.3 per sample): it stops after `samples`
+        _ = ctx.sid.clock(
+            @intCast(samples * 32),
+            ctx.buffer[pos .. pos + samples],
+        );
+        pos += samples;
+        ctx.samples_to_play -= @floatFromInt(samples);
+    }
+}
 
-        // Sleep for one PAL frame (50.125 Hz = 19.950125 ms)
-        std.Thread.sleep(19950124);
+fn playerThreadFunc(ctx: *AudioContext) !void {
+    while (ctx.playing) {
+        {
+            ctx.mutex.lock();
+            defer ctx.mutex.unlock();
+            if (!ctx.buf_ready) {
+                fillBuffer(ctx) catch |err| {
+                    try stdout.print("[PLAYER] sidPlay error: {}\n", .{err});
+                    try stdout.flush();
+                    ctx.playing = false;
+                    return;
+                };
+                ctx.buf_ready = true;
+            }
+        }
+        // wait until SDL consumes the buffer
+        std.Thread.sleep(1 * std.time.ns_per_ms);
     }
 }
 
@@ -90,7 +96,7 @@ fn audioCallback(
 
     if (ctx.buf_ready) {
         // Copy from the filled buffer
-        @memcpy(buffer[0..samples], ctx.buf_ptr_next[0..samples]);
+        @memcpy(buffer[0..samples], ctx.buffer[0..samples]);
         ctx.buf_ready = false;
     } else {
         // Buffer not ready - output silence
@@ -127,12 +133,15 @@ pub fn main() !void {
     const song_number = sid_file.header.start_song - 1;
     try stdout.print("[SID PLAYER] Initializing song #{d}\n", .{song_number});
     try sid_player.sidInit(song_number);
+    try stdout.print("[SID PLAYER] Play rate: {d:.3} Hz\n", .{
+        sid_player.playRate(),
+    });
 
     // Create audio Sid for rendering
     var audio_sid = try Sid.init("audio_sid");
     defer audio_sid.deinit();
     _ = audio_sid.setChipModel("MOS8580");
-    audio_sid.setSamplingRate(44100);
+    audio_sid.setSamplingRate(sampling_rate);
 
     // Create audio context with single buffer
     var audio_ctx = AudioContext{
@@ -140,14 +149,11 @@ pub fn main() !void {
         .sid_player = sid_player,
         .mutex = std.Thread.Mutex{},
         .buffer = [_]i16{0} ** 4096,
-        .buf_ptr_next = undefined,
         .buf_ready = false,
+        .samples_to_play = 0,
         .frame_counter = 0,
         .playing = true,
     };
-
-    // Initialize buffer pointer
-    audio_ctx.buf_ptr_next = &audio_ctx.buffer;
 
     // Initialize SDL audio
     if (SDL.SDL_Init(SDL.SDL_INIT_AUDIO) < 0) {
@@ -160,7 +166,7 @@ pub fn main() !void {
     defer SDL.SDL_Quit();
 
     var spec = SDL.SDL_AudioSpec{
-        .freq = 44100,
+        .freq = sampling_rate,
         .format = SDL.AUDIO_S16SYS,
         .channels = 1,
         .samples = 4096,
@@ -180,7 +186,7 @@ pub fn main() !void {
 
     // Start audio
     SDL.SDL_PauseAudioDevice(dev, 0);
-    try stdout.print("[SID PLAYER] Audio started at 44100 Hz\n", .{});
+    try stdout.print("[SID PLAYER] Audio started at {d} Hz\n", .{sampling_rate});
 
     // Spawn playback thread
     const player_thread = try std.Thread.spawn(
@@ -192,11 +198,12 @@ pub fn main() !void {
 
     // Main loop - wait for user input
     try stdout.print("[SID PLAYER] Playing... Press Enter to stop.\n", .{});
+    try stdout.flush();
     var read_buf: [1]u8 = undefined;
     var stdin_reader = std.fs.File.stdin().reader(&read_buf);
     const reader: *std.io.Reader = &stdin_reader.interface;
-    var slices = [_][]u8{&read_buf};
-    _ = reader.readVec(&slices) catch 0;
+    // takeByte waits for input (a single readVec can return 0 bytes at once)
+    _ = reader.takeByte() catch 0;
 
     // Stop playback
     audio_ctx.playing = false;
@@ -205,4 +212,5 @@ pub fn main() !void {
         "[SID PLAYER] Stopped. Frames played: {d}\n",
         .{audio_ctx.frame_counter},
     );
+    try stdout.flush();
 }

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-ReSID::ReSID(const char *n) : sampling_rate(44100)
+ReSID::ReSID(const char *n) : sampling_rate(44100), frame_rate(50.0)
 {
     strncpy(name, n, 1024);
     SetSamplingRate(sampling_rate);
@@ -60,6 +60,14 @@ int ReSID::GetSamplingRate() const
     return sampling_rate;
 }
 
+// how many register sets (dump frames) are played per second
+void ReSID::SetFrameRate(double hz)
+{
+    if (!(hz > 0.0)) return;
+    frame_rate = hz;
+    precalc_constants();
+}
+
 void ReSID::WriteRegs(unsigned char *regs, int len)
 {
     for (int i = 0; i < len; i++) {
@@ -92,13 +100,14 @@ void ReSID::precalc_constants()
     // 44.1 kHz =  22.676... us
     d1 = ((double)1000.0) / ((double)sampling_rate);
     // 50 Hz = 20ms. => 20000us / 22.676 us = 882.00144
-    d1 = ((double)20.0) / d1;
-    SAMPLES_PER_FRAME = (int)d1;
+    d1 = (((double)1000.0) / frame_rate) / d1;
+    SAMPLES_PER_FRAME = (int)(d1 + 0.5);
+    if (SAMPLES_PER_FRAME < 1) SAMPLES_PER_FRAME = 1;
 
     // CYCLES_PER_FRAME
     //
     // 50 Hz = 20ms. 1 cycle = 1,015us => 20000 / 1.015
-    d2 = ((double)20000.0) / ((double)1.015) + 0.5;
+    d2 = (((double)1000000.0) / frame_rate) / ((double)1.015) + 0.5;
     CYCLES_PER_FRAME = (int)d2;
 
     // CYCLES_PER_SAMPLE

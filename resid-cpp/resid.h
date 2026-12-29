@@ -19,6 +19,7 @@ public:
     bool SetChipModel(const char *m);
     void SetSamplingRate(int r);
     int GetSamplingRate() const;
+    void SetFrameRate(double hz);
 
     void WriteRegs(unsigned char *regs, int len);
     unsigned char *GetRegs();
@@ -38,6 +39,7 @@ private:
     SID sid;
     chip_model model;
     int sampling_rate;
+    double frame_rate;
     unsigned char shadow_regs[32];
 };
 
