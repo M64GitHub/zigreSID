@@ -74,6 +74,11 @@ pub const Sid = struct {
         return Cpp.ReSID_clock(self.ptr, cycle_count, buf.ptr, buflen);
     }
 
+    /// Lets time pass without making samples.
+    pub fn clockSilent(self: *Sid, cycle_count: u32) void {
+        Cpp.ReSID_clockSilent(self.ptr, cycle_count);
+    }
+
     /// Fills the whole buffer.
     pub fn clockSamples(self: *Sid, buf: []i16) void {
         Cpp.ReSID_clockSamples(self.ptr, buf.ptr, @intCast(buf.len));
@@ -133,7 +138,8 @@ pub const DumpPlayer = struct {
         return Cpp.ReSIDDmpPlayer_fillAudioBuffer(self.ptr);
     }
 
-    /// Takes raw dumps (25 registers per frame) and timed dumps (TimedDump).
+    /// Takes raw dumps (25 registers per frame), timed dumps (TimedDump) and
+    /// write dumps (WriteDump, the first SID of it).
     pub fn setDmp(self: *DumpPlayer, dump: []u8) void {
         self.dump = dump;
         Cpp.ReSIDDmpPlayer_setdmp(
@@ -156,6 +162,8 @@ pub const DumpPlayer = struct {
         setDmp(self, buffer);
     }
 
+    /// A write dump has no steps: it is rendered from its beginning until the
+    /// buffer is full, and the result is the number of entries played.
     pub fn renderAudio(
         self: *DumpPlayer,
         start_step: u32,

@@ -30,6 +30,10 @@ public:
     int Clock(unsigned int cycles, short *buf, int buflen);
     // fills the whole buffer, however many cycles that takes
     void ClockSamples(short *buf, int buflen);
+    // stops when the buffer is full, `cycles` is then what is left to do
+    int ClockPart(unsigned int &cycles, short *buf, int buflen);
+    // no samples, for reading the chip only
+    void ClockSilent(unsigned int cycles);
 
     // direct access to the chip, in the cycle it has been clocked to
     void WriteReg(int reg, unsigned char value);

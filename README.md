@@ -39,6 +39,8 @@ The generated audio can be played in real-time or exported as high-quality `.wav
   
 - **RSID Support** – Plays RSID files with samples (digis), raster splits, and players that never return from init, on an emulated C64 with real interrupts.
 
+- **Three Dump Formats** – One frame per play call (`.dmp`), the same with exact times (`.tdmp`), or every single SID write with its cycle (`.wdmp`), also for RSID files and samples.
+
 - **Raster and CIA Timing** – Plays `.sid` tunes at their own speed: once per frame, multispeed, or any tempo set with a CIA timer.
 
 - **Powered by reSID** – Uses the proven reSID C++ library for high-quality sound emulation. ([reSID on GitHub](https://github.com/daglem/reSID))
@@ -567,7 +569,7 @@ while (playing) {
 
 - **Tunes with a play address** are called at their own rate, with a `SidPlayer` (see below).
 - **RSID files, and PSID files without a play address**, run on the C64 of zig64, with CIA timers, raster interrupts and NMI. Every write reaches reSID in its exact cycle, so samples sound right.
-- **Not supported**: RSID files that are BASIC programs (`error.BasicNotSupported`), and the second and third SID of 2SID and 3SID tunes, which stay silent. There are no ROMs: tunes that call the KERNAL for more than interrupts can be a bit off.
+- **Not supported**: RSID files that are BASIC programs (`error.BasicNotSupported`), and the second and third SID of 2SID and 3SID tunes, which stay silent (but write dumps contain them). There are no ROMs: tunes that call the KERNAL for more than interrupts can be a bit off.
 
 #### About the **SidPlayer**: raster and CIA timing
 A `.sid` tune is played by calling its play routine again and again. Most tunes do this once per video frame (50.125 Hz on PAL). Others use a **CIA timer**, for multispeed (100 Hz, 200 Hz, ...) or for a free tempo. `SidPlayer` handles both, and tells you when the next call is due:
@@ -613,7 +615,28 @@ To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` firs
 | 25   | 3 bytes, 0                      |
 | 28   | u32: C64 cycles until the next frame |
 
-**Tunes without a play address** install their own interrupt handler. `SidPlayer` and `sid-dump` handle them if they are driven by one raster interrupt per frame and/or the timers of CIA 1. For everything else (several raster interrupts per frame, samples, and init routines that never return, so most RSID files) use the `SidRenderer`.
+**Write dumps (`.wdmp`)** store every single SID write with its exact time. They are for RSID files, for samples, and for everything that happens between two frames: `sid-dump song.sid song.wdmp 3000 --writes`. Here, the 3000 frames are video frames, so one minute on PAL. The `DumpPlayer` recognizes them, too. The header has 32 bytes, each write 4 bytes, and all numbers are little-endian:
+
+| **Header** | |
+|------|---------------------------------|
+| 0    | `SIDW`                          |
+| 4    | version, 1                      |
+| 5    | flags, bit 0: NTSC tune         |
+| 6    | number of SIDs, 1 to 3          |
+| 7    | chip: 0 any, 1 6581, 2 8580     |
+| 8    | u32: C64 clock in Hz            |
+| 12   | u32: number of entries          |
+| 16   | 16 bytes, 0                     |
+
+| **Entry** | |
+|------|---------------------------------|
+| 0    | u16: C64 cycles since the last entry |
+| 2    | register: 0-24 are `$D400-$D418`, 32-56 the second SID, 64-88 the third, 255: only wait |
+| 3    | value                           |
+
+To play one, repeat: wait for the cycles, then write the value. Entries with register 255 are for gaps longer than 65535 cycles, and for the time after the last write. In your own code, `SidRenderer.record()` makes such a dump. In tunes with a play address, writes to the copies of the SID above `$D41F` are not seen.
+
+**Tunes without a play address** install their own interrupt handler. `SidPlayer` and `sid-dump` handle them if they are driven by one raster interrupt per frame and/or the timers of CIA 1. For everything else (several raster interrupts per frame, samples, and init routines that never return, so most RSID files) use the `SidRenderer`, and `sid-dump --writes`.
 
 <br>
 

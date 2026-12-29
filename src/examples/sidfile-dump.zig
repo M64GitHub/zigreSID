@@ -4,6 +4,7 @@ const ReSid = @import("resid");
 const SidFile = ReSid.SidFile;
 const SidPlayer = ReSid.SidPlayer;
 const TimedDump = ReSid.TimedDump;
+const SidRenderer = ReSid.SidRenderer;
 
 pub const CsvFormat = enum { hex, decimal };
 
@@ -13,6 +14,7 @@ pub const ParsedArgs = struct {
     max_frames: usize,
     dbg_enabled: bool,
     timed: bool,
+    writes: bool,
     csv_enabled: bool,
     csv_format: CsvFormat,
     wav_output: ?[]const u8,
@@ -39,6 +41,9 @@ fn printUsage() void {
         \\  --debug         Print register values for each frame during capture
         \\  --timed         Store the time until the next frame with each frame, for tunes
         \\                  that change their tempo (.tdmp format, or a column in CSV)
+        \\  --writes        Record every single SID write with its exact time (.wdmp format).
+        \\                  For RSID files, samples, and everything else. Here, <frames>
+        \\                  are always video frames
         \\  --csv-dec       Output as CSV with decimal values
         \\  --csv-hex       Output as CSV with hexadecimal values
         \\  --wav <file>    Also generate a WAV audio file
@@ -47,6 +52,7 @@ fn printUsage() void {
         \\Examples:
         \\  sid-dump song.sid song.dmp 3000
         \\  sid-dump song.sid song.tdmp 3000 --timed
+        \\  sid-dump song.sid song.wdmp 3000 --writes
         \\  sid-dump song.sid song.csv 1500 --csv-hex
         \\  sid-dump song.sid song.dmp 6000 --wav song.wav --debug
         \\
@@ -80,6 +86,12 @@ pub fn main() !void {
 
     // print file info
     try sid_file.printHeader();
+
+    if (args.writes) return dumpWrites(gpa, sid_file, args);
+    if (sid_file.isRsid()) try stdout.print(
+        "[EXE] This is an RSID file, use --writes to record it exactly\n",
+        .{},
+    );
 
     // init sidplayer
     var player = try SidPlayer.init(gpa, sid_file);
@@ -176,6 +188,47 @@ pub fn main() !void {
     try stdout.flush();
 }
 
+/// Records all SID writes, and saves them as a write dump.
+fn dumpWrites(
+    allocator: std.mem.Allocator,
+    sid_file: SidFile,
+    args: ParsedArgs,
+) !void {
+    var sid = try ReSid.Sid.init("sid-dump");
+    defer sid.deinit();
+    _ = sid.setChipModel(sid_file.chipModel());
+
+    try stdout.print("[EXE] recording all SID writes\n", .{});
+    try stdout.flush();
+    const cycles = @as(u64, args.max_frames) * sid_file.frameCycles();
+    var dump = SidRenderer.record(
+        allocator,
+        sid_file,
+        sid,
+        sid_file.header.start_song - 1,
+        cycles,
+    ) catch |err| {
+        try stdout.print("[ERROR] Cannot record this tune: {}\n", .{err});
+        try stdout.flush();
+        return err;
+    };
+    defer dump.deinit();
+
+    var file = try std.fs.cwd().createFile(args.output_filename, .{});
+    defer file.close();
+    try file.writeAll(dump.bytes.items);
+    try stdout.print(
+        "[EXE] Length: {d:.1} seconds, {d} entries\n" ++
+            "[EXE] SID write dump saved to {s}!\n",
+        .{
+            @as(f64, @floatFromInt(cycles)) / sid_file.clockRate(),
+            dump.entries(),
+            args.output_filename,
+        },
+    );
+    try stdout.flush();
+}
+
 fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
@@ -199,6 +252,7 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
         .max_frames = try std.fmt.parseInt(usize, args[3], 10),
         .dbg_enabled = false,
         .timed = false,
+        .writes = false,
         .csv_enabled = false,
         .wav_output = null,
         .csv_format = .decimal,
@@ -210,6 +264,8 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
             parsed.dbg_enabled = true;
         } else if (std.mem.eql(u8, args[i], "--timed")) {
             parsed.timed = true;
+        } else if (std.mem.eql(u8, args[i], "--writes")) {
+            parsed.writes = true;
         } else if (std.mem.eql(u8, args[i], "--csv-hex")) {
             parsed.csv_enabled = true;
             parsed.csv_format = .hex;
@@ -231,6 +287,12 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
         }
     }
 
+    if (parsed.writes and (parsed.timed or parsed.csv_enabled)) {
+        try stdout.print("Error: --writes has its own format, it can't be " ++
+            "combined with --timed or CSV\n\n", .{});
+        printUsage();
+        return error.InvalidArguments;
+    }
     return parsed;
 }
 

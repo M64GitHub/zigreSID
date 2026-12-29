@@ -3,6 +3,7 @@ const C64 = @import("zig64");
 const Sid = @import("resid_cpp").Sid;
 const SidFile = @import("sidfile").SidFile;
 const SidPlayer = @import("sidplayer").SidPlayer;
+const WriteDump = @import("writedump").WriteDump;
 
 /// Plays a .sid file into audio buffers, in any size you like.
 ///
@@ -15,6 +16,7 @@ pub const SidRenderer = struct {
     sid_file: SidFile,
     sid: Sid,
     source: Source,
+    recording: ?*Recording = null,
 
     const Source = union(enum) { none, calls: Calls, machine: Machine };
 
@@ -53,6 +55,10 @@ pub const SidRenderer = struct {
         if (self.sid_file.header.play_address != 0) {
             const player = try SidPlayer.init(self.allocator, self.sid_file);
             self.source = .{ .calls = .{ .player = player } };
+            if (self.recording) |recording| player.on_write = .{
+                .ctx = recording,
+                .write = Recording.onCallWrite,
+            };
             try player.sidInit(song);
         } else {
             const model: C64.Vic.Model =
@@ -72,6 +78,82 @@ pub const SidRenderer = struct {
             .machine => |*machine| try machine.render(self, buffer),
         }
     }
+
+    /// Records every SID write of a song (0-based) for `cycles` C64 cycles,
+    /// without making sound. `sid` answers when the tune reads from the SID.
+    pub fn record(
+        allocator: std.mem.Allocator,
+        sid_file: SidFile,
+        sid: Sid,
+        song: u16,
+        cycles: u64,
+    ) !WriteDump {
+        var recording = Recording{
+            .sid_file = &sid_file,
+            .end = cycles,
+            .dump = try WriteDump.init(allocator, .{
+                .clock_hz = @intFromFloat(sid_file.clockRate()),
+                .ntsc = sid_file.isNtsc(),
+                .sids = sid_file.sidCount(),
+                .chip = switch (sid_file.chip()) {
+                    .mos6581 => .mos6581,
+                    .mos8580 => .mos8580,
+                    .any => .any,
+                },
+            }),
+        };
+        errdefer recording.dump.deinit();
+
+        const self = try init(allocator, sid_file, sid);
+        defer self.deinit();
+        self.recording = &recording;
+        try self.start(song);
+
+        switch (self.source) {
+            .none => unreachable,
+            .calls => |calls| {
+                // the first call comes right after init
+                recording.base = calls.player.c64.cpu.cycles_executed;
+                while (recording.base < cycles) {
+                    try calls.player.sidPlay();
+                    recording.base += calls.player.cyclesToNextPlay();
+                }
+            },
+            .machine => |*machine| while (machine.sid_cycle < cycles)
+                try machine.step(self),
+        }
+        if (recording.failed) |err| return err;
+        _ = try recording.dump.finish(cycles);
+        return recording.dump;
+    }
+
+    const Recording = struct {
+        sid_file: *const SidFile,
+        dump: WriteDump,
+        end: u64,
+        // when the current call has started
+        base: u64 = 0,
+        // a hook can't return errors
+        failed: ?std.mem.Allocator.Error = null,
+
+        fn onCallWrite(ctx: *anyopaque, cycle: u32, addr: u16, value: u8) void {
+            const self: *Recording = @ptrCast(@alignCast(ctx));
+            self.add(self.base + cycle, addr, value);
+        }
+
+        fn add(self: *Recording, cycle: u64, addr: u16, value: u8) void {
+            const chip = self.sid_file.sidOf(addr) orelse return;
+            const register = addr & 0x1F;
+            if (register > 24 or cycle >= self.end) return;
+            self.dump.add(
+                cycle,
+                @intCast(@as(u16, chip) * 32 + register),
+                value,
+            ) catch |err| {
+                self.failed = err;
+            };
+        }
+    };
 
     fn stop(self: *SidRenderer) void {
         switch (self.source) {
@@ -162,46 +244,42 @@ pub const SidRenderer = struct {
                 );
                 if (pos == buffer.len) return;
 
-                const target = machine.c64.machine.?.clock + step_cycles;
-                if (machine.c64.runUntil(target) != .cycle)
-                    return error.TuneCrashed;
-                machine.catchUp(self.sid, target);
+                try machine.step(self);
             }
         }
 
+        fn step(machine: *Machine, self: *SidRenderer) !void {
+            const target = machine.c64.machine.?.clock + step_cycles;
+            if (machine.c64.runUntil(target) != .cycle)
+                return error.TuneCrashed;
+            machine.catchUp(self, target);
+        }
+
         /// Clocks reSID up to `cycle`, and keeps the samples.
-        fn catchUp(machine: *Machine, sid: Sid, cycle: u64) void {
+        fn catchUp(machine: *Machine, self: *SidRenderer, cycle: u64) void {
             // the last instruction of a step can go some cycles further
             if (cycle <= machine.sid_cycle) return;
             const cycles: u32 = @intCast(cycle - machine.sid_cycle);
             machine.sid_cycle = cycle;
-            var chip = sid;
+            if (self.recording != null) return self.sid.clockSilent(cycles);
             machine.fifo_len += @intCast(
-                chip.clock(cycles, machine.fifo[machine.fifo_len..]),
+                self.sid.clock(cycles, machine.fifo[machine.fifo_len..]),
             );
         }
 
         fn onWrite(ctx: ?*anyopaque, cycle: u64, addr: u16, value: u8) void {
             const self: *SidRenderer = @ptrCast(@alignCast(ctx.?));
-            const reg = self.register(addr) orelse return;
-            self.source.machine.catchUp(self.sid, cycle);
-            self.sid.writeReg(reg, value);
+            if (self.recording) |recording| recording.add(cycle, addr, value);
+            if (self.sid_file.sidOf(addr) != 0) return;
+            self.source.machine.catchUp(self, cycle);
+            self.sid.writeReg(@truncate(addr), value);
         }
 
         fn onRead(ctx: ?*anyopaque, cycle: u64, addr: u16) u8 {
             const self: *SidRenderer = @ptrCast(@alignCast(ctx.?));
-            const reg = self.register(addr) orelse return 0;
-            self.source.machine.catchUp(self.sid, cycle);
-            return self.sid.readReg(reg);
+            if (self.sid_file.sidOf(addr) != 0) return 0;
+            self.source.machine.catchUp(self, cycle);
+            return self.sid.readReg(@truncate(addr));
         }
     };
-
-    /// The SID repeats its 32 registers up to $D7FF. Null: not the first SID.
-    fn register(self: *const SidRenderer, addr: u16) ?u5 {
-        if (addr >= 0xD800) return null;
-        const base = addr & 0xFFE0;
-        if (base != 0xD400 and (base == self.sid_file.extraSidAddress(0) or
-            base == self.sid_file.extraSidAddress(1))) return null;
-        return @truncate(addr);
-    }
 };

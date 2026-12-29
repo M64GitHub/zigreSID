@@ -29,6 +29,7 @@ void ReSID_writeRegs(ReSID *resid, unsigned char *regs, int len);
 unsigned char *Resid_getRegs(ReSID *resid);
 int ReSID_clock(ReSID *resid, unsigned int cycle_count, short *buf, int buflen);
 void ReSID_clockSamples(ReSID *resid, short *buf, int buflen);
+void ReSID_clockSilent(ReSID *resid, unsigned int cycle_count);
 
 // -- C-compatible interface for class ReSIDDmpPlayer
 

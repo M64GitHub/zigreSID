@@ -125,6 +125,19 @@ void ReSID::ClockSamples(short *buf, int buflen)
     sid.clock(delta_t, buf, buflen);
 }
 
+int ReSID::ClockPart(unsigned int &cycles, short *buf, int buflen)
+{
+    cycle_count delta_t = cycles;
+    int samples = sid.clock(delta_t, buf, buflen);
+    cycles = delta_t;
+    return samples;
+}
+
+void ReSID::ClockSilent(unsigned int cycles)
+{
+    sid.clock((cycle_count)cycles);
+}
+
 // --
 
 void ReSID::precalc_constants()

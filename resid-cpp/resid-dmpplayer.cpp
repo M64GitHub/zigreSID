@@ -5,8 +5,10 @@
 #include <string.h>
 
 static const unsigned int NUM_REGS = 25;
-static const unsigned int TIMED_HEADER_SIZE = 32;
+static const unsigned int HEADER_SIZE = 32; // timed and write dumps
 static const unsigned int TIMED_FRAME_SIZE = 32;
+static const unsigned int WRITE_ENTRY_SIZE = 4;
+static const double PAL_CLOCK = 985248;
 
 static unsigned int read_u32(const unsigned char *p)
 {
@@ -15,7 +17,7 @@ static unsigned int read_u32(const unsigned char *p)
 
 ReSIDDmpPlayer::ReSIDDmpPlayer(ReSID *r)
     : R(r), dmp(0), dmp_idx(0), dmp_len(0), samples2do(0), samples_rest(0),
-      frame_size(NUM_REGS), timed_clock(0)
+      frame_size(NUM_REGS), timed_clock(0), write_clock(0), write_pos()
 {
     D = new DmpPlayerContext();
 
@@ -41,14 +43,48 @@ void ReSIDDmpPlayer::SetDmp(unsigned char *dump, unsigned int len)
     dmp_len = len;
     frame_size = NUM_REGS;
     timed_clock = 0;
+    write_pos = WritePos();
+    if (write_clock) R->SetClockRate(PAL_CLOCK); // the one before was exact
+    write_clock = 0;
 
-    if (dump && len >= TIMED_HEADER_SIZE && !memcmp(dump, "SIDT\x01", 5) &&
-        read_u32(dump + 8) != 0) {
+    if (!dump || len < HEADER_SIZE || read_u32(dump + 8) == 0) return;
+
+    if (!memcmp(dump, "SIDT\x01", 5)) {
         timed_clock = read_u32(dump + 8);
         frame_size = TIMED_FRAME_SIZE;
-        dmp += TIMED_HEADER_SIZE;
-        dmp_len -= TIMED_HEADER_SIZE;
+    } else if (!memcmp(dump, "SIDW\x01", 5)) {
+        write_clock = read_u32(dump + 8);
+        R->SetClockRate(write_clock);
+    } else {
+        return;
     }
+    dmp += HEADER_SIZE;
+    dmp_len -= HEADER_SIZE;
+}
+
+// returns true at the end of the dump, the buffer is always filled
+bool ReSIDDmpPlayer::render_writes(WritePos &pos, short *buffer, int samples)
+{
+    int done = 0;
+
+    while (done < samples) {
+        if (pos.cycles == 0) {
+            if (pos.pending && pos.pending[2] < NUM_REGS)
+                R->WriteReg(pos.pending[2], pos.pending[3]);
+            pos.pending = 0;
+
+            if (pos.idx + WRITE_ENTRY_SIZE > dmp_len) {
+                clock_samples(samples - done, buffer + done);
+                return true;
+            }
+            pos.pending = dmp + pos.idx;
+            pos.cycles = pos.pending[0] | (pos.pending[1] << 8);
+            pos.idx += WRITE_ENTRY_SIZE;
+            continue;
+        }
+        done += R->ClockPart(pos.cycles, buffer + done, samples - done);
+    }
+    return false;
 }
 
 int ReSIDDmpPlayer::frame_samples(const unsigned char *frame, double *rest)
@@ -88,7 +124,7 @@ void ReSIDDmpPlayer::Play()
 
     D->buf_ptr_playing = 0;
     D->buf_ptr_next = D->buf1;
-    set_next_regs();
+    if (!write_clock) set_next_regs();
     FillAudioBuffer();
     D->buf_lock = false;
 
@@ -100,6 +136,7 @@ void ReSIDDmpPlayer::Stop()
 {
     D->play_state = PLAYER_STOPPED;
     dmp_idx = 0;
+    write_pos = WritePos();
 }
 
 void ReSIDDmpPlayer::Pause()
@@ -116,6 +153,7 @@ void ReSIDDmpPlayer::Reset()
 {
     // Reset dump index to beginning
     dmp_idx = 0;
+    write_pos = WritePos();
 
     // Reset buffer state
     D->buf_ptr_playing = 0;
@@ -125,7 +163,7 @@ void ReSIDDmpPlayer::Reset()
     D->buf_lock = false;
 
     // Refill first buffer with data from beginning
-    set_next_regs();
+    if (!write_clock) set_next_regs();
     FillAudioBuffer();
 }
 
@@ -163,6 +201,14 @@ bool ReSIDDmpPlayer::FillAudioBuffer()
 
     D->buf_lock = true;
 
+    if (write_clock) {
+        bool end = render_writes(write_pos, D->buf_ptr_next,
+                                 CFG_AUDIO_BUF_SIZE);
+        D->stat_framectr = write_pos.idx / WRITE_ENTRY_SIZE;
+        D->buf_lock = false;
+        return end;
+    }
+
     while ((bufpos + samples2do) < CFG_AUDIO_BUF_SIZE) {
         clock_samples(samples2do, D->buf_ptr_next + bufpos);
         bufpos += samples2do;
@@ -193,6 +239,11 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
     memset(buffer, 0, buf_size);
 
     if (!dmp || !dmp_len) return 0;
+    if (write_clock) {
+        WritePos pos = WritePos();
+        render_writes(pos, buffer, buf_size);
+        return pos.idx / WRITE_ENTRY_SIZE;
+    }
     if ((frame_size * (start_step + num_steps)) > dmp_len) return 0;
 
     // skip to start_pos

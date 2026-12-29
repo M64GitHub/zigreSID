@@ -22,13 +22,25 @@ pub const SidPlayer = struct {
     // state for tunes that install their own interrupt handler:
     cia_irq_mask: u8 = 0, // bit 0: timer A, bit 1: timer B
     countdown: [3]u32 = .{ 0, 0, 0 }, // per IrqSource, 0 = off
+    /// Gets every SID write of tunes with a play address, null: nobody does.
+    on_write: ?WriteHook = null,
+
+    /// `cycle` counts from the start of the init or play call. `addr` is in
+    /// $D400-$D418, or the same place in the second or third SID of the tune.
+    pub const WriteHook = struct {
+        ctx: *anyopaque,
+        write: *const fn (
+            ctx: *anyopaque,
+            cycle: u32,
+            addr: u16,
+            value: u8,
+        ) void,
+    };
 
     const IrqSource = enum { raster, timer_a, timer_b };
 
     pub const clock_pal = 985248;
     pub const clock_ntsc = 1022727;
-    const frame_cycles_pal = 63 * 312;
-    const frame_cycles_ntsc = 65 * 263;
 
     // a routine that takes longer than this never returns (~10 s, ~1 s)
     const max_init_cycles = 10_000_000;
@@ -121,7 +133,7 @@ pub const SidPlayer = struct {
         self.c64.cpu.y = 0;
 
         if (self.sid_file.header.play_address != 0) {
-            if (!self.c64.callWithLimit(
+            if (!self.callRoutine(
                 self.sid_file.header.init_address,
                 max_init_cycles,
             )) return error.SidInitDoesNotReturn;
@@ -159,7 +171,7 @@ pub const SidPlayer = struct {
         if (cia) self.clearForceLoad();
 
         self.setBank(self.sid_file.header.play_address);
-        if (!self.c64.callWithLimit(
+        if (!self.callRoutine(
             self.sid_file.header.play_address,
             max_play_cycles,
         )) return error.SidPlayDoesNotReturn;
@@ -193,10 +205,7 @@ pub const SidPlayer = struct {
     }
 
     fn frameCycles(self: *const SidPlayer) u32 {
-        return if (self.sid_file.isNtsc())
-            frame_cycles_ntsc
-        else
-            frame_cycles_pal;
+        return self.sid_file.frameCycles();
     }
 
     /// A CIA timer counts from its latch down to 0, and one more to reload.
@@ -204,6 +213,72 @@ pub const SidPlayer = struct {
         const mem = &self.c64.mem.data;
         return (@as(u32, mem[latch_address + 1]) << 8 | mem[latch_address]) + 1;
     }
+
+    /// Calls a routine that ends with RTS. false: still running after
+    /// `max_cycles`.
+    fn callRoutine(self: *SidPlayer, address: u16, max_cycles: u32) bool {
+        const hook = self.on_write orelse
+            return self.c64.callWithLimit(address, max_cycles);
+
+        const cpu = &self.c64.cpu;
+        const sid = &self.c64.sid;
+        const started = cpu.cycles_executed;
+        defer {
+            sid.reg_written = sid.ext_reg_written;
+            sid.reg_changed = sid.ext_reg_changed;
+        }
+
+        // zig64 only watches the first SID, the others are plain memory here
+        var extra: [2]?ExtraSid = .{ null, null };
+        for (&extra, 0..) |*chip, i| {
+            const address_of = self.sid_file.extraSidAddress(@intCast(i));
+            if (address_of) |base| chip.* = .init(self.c64, base);
+        }
+
+        self.enterRoutine(address);
+        while (cpu.cycles_executed -% started < max_cycles) {
+            const step = cpu.runStep();
+            if (sid.reg_written) hook.write(
+                hook.ctx,
+                @truncate(sid.last_write_cycle -% started),
+                sid.base_address + @as(u16, @intCast(sid.reg_written_idx)),
+                sid.reg_written_val,
+            );
+            for (&extra) |*chip| if (chip.*) |*c|
+                c.report(self.c64, hook, cpu.cycles_executed -% started);
+            if (step == 0) return true;
+        }
+        return false;
+    }
+
+    /// Finds the writes to a second or third SID by their changes.
+    const ExtraSid = struct {
+        base: u16,
+        seen: [25]u8,
+
+        fn init(c64: *const C64, base: u16) ExtraSid {
+            return .{ .base = base, .seen = c64.mem.data[base..][0..25].* };
+        }
+
+        fn report(
+            self: *ExtraSid,
+            c64: *const C64,
+            hook: WriteHook,
+            cycle: u32,
+        ) void {
+            const now: [25]u8 = c64.mem.data[self.base..][0..25].*;
+            if (std.mem.eql(u8, &now, &self.seen)) return;
+            for (now, self.seen, 0..) |value, old, i| {
+                if (value != old) hook.write(
+                    hook.ctx,
+                    cycle,
+                    self.base + @as(u16, @intCast(i)),
+                    value,
+                );
+            }
+            self.seen = now;
+        }
+    };
 
     /// When a timer triggers the next call: `first` cycles after the last one,
     /// then every `period`. Ticks while the routine is `busy` are lost.

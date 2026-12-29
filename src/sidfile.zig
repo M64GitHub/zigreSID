@@ -112,12 +112,27 @@ pub const SidFile = struct {
         return if (self.isNtsc()) 1022727 else 985248;
     }
 
+    /// C64 cycles of one video frame.
+    pub fn frameCycles(self: *const SidFile) u32 {
+        return if (self.isNtsc()) 65 * 263 else 63 * 312;
+    }
+
     /// The chip this tune is made for, for `Sid.setChipModel()`. Tunes that
     /// don't say, or play on both, get the older one.
     pub fn chipModel(self: *const SidFile) [*:0]const u8 {
-        const mos8580 = self.header.version >= 2 and
-            (self.header.flags >> 4) & 3 == 2;
-        return if (mos8580) "MOS8580" else "MOS6581";
+        return if (self.chip() == .mos8580) "MOS8580" else "MOS6581";
+    }
+
+    pub const Chip = enum { any, mos6581, mos8580 };
+
+    /// The same, `any` if the tune doesn't say or plays on both.
+    pub fn chip(self: *const SidFile) Chip {
+        if (self.header.version < 2) return .any;
+        return switch ((self.header.flags >> 4) & 3) {
+            1 => .mos6581,
+            2 => .mos8580,
+            else => .any,
+        };
     }
 
     /// Address of the second (0) or third (1) SID, null if there is none.
@@ -125,6 +140,21 @@ pub const SidFile = struct {
         if (self.header.version < 3 + @as(u16, index)) return null;
         const middle = self.data[0x7A + @as(usize, index)];
         return if (middle == 0) null else 0xD000 | @as(u16, middle) << 4;
+    }
+
+    /// 1 to 3
+    pub fn sidCount(self: *const SidFile) u8 {
+        if (self.extraSidAddress(0) == null) return 1;
+        return if (self.extraSidAddress(1) == null) 2 else 3;
+    }
+
+    /// Which SID (0 to 2) an address belongs to, null if to none. The first
+    /// one repeats its 32 registers up to $D7FF, where no other SID is.
+    pub fn sidOf(self: *const SidFile, addr: u16) ?u8 {
+        const base = addr & 0xFFE0;
+        if (base == self.extraSidAddress(0)) return 1;
+        if (base == self.extraSidAddress(1)) return 2;
+        return if (addr >= 0xD400 and addr < 0xD800) 0 else null;
     }
 
     /// The program, and where it belongs in memory.

@@ -14,7 +14,8 @@ public:
     ~ReSIDDmpPlayer();
 
     // set sid dump to playback: raw frames of 25 registers, or a timed dump
-    // (see src/timeddump.zig), which is recognized by its header
+    // (see src/timeddump.zig) or a write dump (see src/writedump.zig), which
+    // are recognized by their headers
     void SetDmp(unsigned char *dump, unsigned int len);
     int LoadDmp(unsigned char *filename);
 
@@ -56,6 +57,14 @@ private:
     int frame_samples(const unsigned char *frame, double *rest);
     void clock_samples(int samples, short *buffer);
 
+    // write dump: where we are in it
+    struct WritePos {
+        unsigned int idx;    // next entry
+        unsigned int cycles; // until the pending write
+        const unsigned char *pending;
+    };
+    bool render_writes(WritePos &pos, short *buffer, int samples);
+
     ReSID *R;
     DmpPlayerContext *D;
 
@@ -67,6 +76,8 @@ private:
 
     unsigned int frame_size; // 25, timed dump: 32
     unsigned int timed_clock; // C64 clock of a timed dump in Hz, 0: raw dump
+    unsigned int write_clock; // C64 clock of a write dump in Hz, 0: other dump
+    WritePos write_pos;
 };
 
 #endif

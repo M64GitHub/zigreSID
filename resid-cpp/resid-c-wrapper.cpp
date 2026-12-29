@@ -83,6 +83,11 @@ void ReSID_clockSamples(ReSID *resid, short *buf, int buflen)
     resid->ClockSamples(buf, buflen);
 }
 
+void ReSID_clockSilent(ReSID *resid, unsigned int cyc_count)
+{
+    resid->ClockSilent(cyc_count);
+}
+
 // -- ReSIDDmpPlayer
 
 ReSIDDmpPlayer *ReSIDDmpPlayer_create(ReSID *r)
