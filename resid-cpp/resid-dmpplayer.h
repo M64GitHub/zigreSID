@@ -50,6 +50,7 @@ public:
 private:
     unsigned int dmp_idx; // inted into played sid dump
     int set_next_regs();  // called on each frame by fill_audio_buffer
+    void clock_samples(int samples, short *buffer);
 
     ReSID *R;
     DmpPlayerContext *D;

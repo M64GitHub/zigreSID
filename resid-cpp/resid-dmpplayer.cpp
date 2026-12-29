@@ -31,6 +31,15 @@ void ReSIDDmpPlayer::SetDmp(unsigned char *dump, unsigned int len)
     dmp_len = len;
 }
 
+// Clock() stops when it has all samples: give it more cycles than it needs.
+// The exact number, rounded, would now and then be one sample short.
+void ReSIDDmpPlayer::clock_samples(int samples, short *buffer)
+{
+    if (samples <= 0) return;
+    R->Clock((unsigned int)((samples + 1) * (R->CYCLES_PER_SAMPLE + 1.0)),
+             buffer, samples);
+}
+
 DmpPlayerContext *ReSIDDmpPlayer::GetPlayerContext() const
 {
     return D;
@@ -121,13 +130,11 @@ bool ReSIDDmpPlayer::FillAudioBuffer()
 {
     int bufpos = 0;
     int remainder = 0;
-    int cycles2do = 0;
 
     D->buf_lock = true;
 
     while ((bufpos + samples2do) < CFG_AUDIO_BUF_SIZE) {
-        cycles2do = (R->CYCLES_PER_SAMPLE * samples2do + 0.5);
-        R->Clock(cycles2do, D->buf_ptr_next + bufpos, CFG_AUDIO_BUF_SIZE);
+        clock_samples(samples2do, D->buf_ptr_next + bufpos);
         bufpos += samples2do;
         D->stat_framectr++;
         samples2do = R->SAMPLES_PER_FRAME;
@@ -135,8 +142,7 @@ bool ReSIDDmpPlayer::FillAudioBuffer()
     }
 
     remainder = CFG_AUDIO_BUF_SIZE - bufpos;
-    cycles2do = ((double)remainder * R->CYCLES_PER_SAMPLE + 0.5);
-    R->Clock(cycles2do, D->buf_ptr_next + bufpos, CFG_AUDIO_BUF_SIZE);
+    clock_samples(remainder, D->buf_ptr_next + bufpos);
     samples2do -= remainder;
     bufpos = 0;
 
@@ -152,7 +158,6 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
     unsigned int my_dmp_idx = 0;
     unsigned long bufpos = 0;
     unsigned long remainder = 0;
-    unsigned long cycles2do = 0;
     int l_samples2do = R->SAMPLES_PER_FRAME;
 
     memset(buffer, 0, buf_size);
@@ -169,8 +174,7 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
     bool end_reached = false;
     while (((bufpos + l_samples2do) < buf_size) &&
            steps_done < (num_steps - 1)) {
-        cycles2do = (R->CYCLES_PER_SAMPLE * l_samples2do + 0.5);
-        R->Clock(cycles2do, buffer + bufpos, buf_size - bufpos);
+        clock_samples(l_samples2do, buffer + bufpos);
         bufpos += l_samples2do;
         l_samples2do = R->SAMPLES_PER_FRAME;
         if (my_dmp_idx + 25 > dmp_len) {
@@ -186,8 +190,7 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
     // its end, while clocking the sid
 
     remainder = buf_size - bufpos;
-    cycles2do = ((double)remainder * R->CYCLES_PER_SAMPLE + 0.5);
-    R->Clock(cycles2do, buffer + bufpos, buf_size - bufpos);
+    clock_samples(remainder, buffer + bufpos);
 
     return steps_done;
 }
