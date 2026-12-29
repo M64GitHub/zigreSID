@@ -43,6 +43,26 @@ void ReSID_setFrameRate(ReSID *resid, double hz)
     resid->SetFrameRate(hz);
 }
 
+void ReSID_setClockRate(ReSID *resid, double hz)
+{
+    resid->SetClockRate(hz);
+}
+
+void ReSID_reset(ReSID *resid)
+{
+    resid->Reset();
+}
+
+void ReSID_writeReg(ReSID *resid, int reg, unsigned char value)
+{
+    resid->WriteReg(reg, value);
+}
+
+unsigned char ReSID_readReg(ReSID *resid, int reg)
+{
+    return resid->ReadReg(reg);
+}
+
 void ReSID_writeRegs(ReSID *resid, unsigned char *regs, int len)
 {
     resid->WriteRegs(regs, len);
@@ -56,6 +76,11 @@ unsigned char *Resid_getRegs(ReSID *resid)
 int ReSID_clock(ReSID *resid, unsigned int cyc_count, short *buf, int buflen)
 {
     return resid->Clock(cyc_count, buf, buflen);
+}
+
+void ReSID_clockSamples(ReSID *resid, short *buf, int buflen)
+{
+    resid->ClockSamples(buf, buflen);
 }
 
 // -- ReSIDDmpPlayer

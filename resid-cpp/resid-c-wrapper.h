@@ -21,9 +21,14 @@ bool ReSID_setChipModel(ReSID *resid, const char *m);
 void ReSID_setSamplingRate(ReSID *resid, int r);
 int ReSID_getSamplingRate(ReSID *resid);
 void ReSID_setFrameRate(ReSID *resid, double hz);
+void ReSID_setClockRate(ReSID *resid, double hz);
+void ReSID_reset(ReSID *resid);
+void ReSID_writeReg(ReSID *resid, int reg, unsigned char value);
+unsigned char ReSID_readReg(ReSID *resid, int reg);
 void ReSID_writeRegs(ReSID *resid, unsigned char *regs, int len);
 unsigned char *Resid_getRegs(ReSID *resid);
 int ReSID_clock(ReSID *resid, unsigned int cycle_count, short *buf, int buflen);
+void ReSID_clockSamples(ReSID *resid, short *buf, int buflen);
 
 // -- C-compatible interface for class ReSIDDmpPlayer
 

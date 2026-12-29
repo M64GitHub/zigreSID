@@ -6,23 +6,20 @@ const ReSid = @import("resid");
 
 const Sid = ReSid.Sid;
 const SidFile = ReSid.SidFile;
-const SidPlayer = ReSid.SidPlayer;
+const SidRenderer = ReSid.SidRenderer;
 
 const sampling_rate = 44100;
 
 // Context for audio generation
 const AudioContext = struct {
-    sid: Sid,
-    sid_player: *SidPlayer,
+    renderer: *SidRenderer,
     mutex: std.Thread.Mutex,
 
     // Single buffer for audio
     buffer: [4096]i16,
     buf_ready: bool,
 
-    // samples to generate until the next play call is due
-    samples_to_play: f64,
-    frame_counter: u64,
+    buffer_counter: u64,
     playing: bool,
 };
 
@@ -30,50 +27,20 @@ var stdout_buffer: [1024]u8 = undefined;
 var stdout_writer = std.fs.File.stdout().writer(&stdout_buffer);
 const stdout = &stdout_writer.interface;
 
-/// Fills the audio buffer. Calls the play routine of the tune whenever it is
-/// due, so it works for any play rate.
-fn fillBuffer(ctx: *AudioContext) !void {
-    const samples_per_cycle = sampling_rate / ctx.sid_player.clockRate();
-    var pos: usize = 0;
-
-    while (pos < ctx.buffer.len) {
-        if (ctx.samples_to_play < 1) {
-            try ctx.sid_player.sidPlay();
-            var registers = ctx.sid_player.c64.sid.getRegisters();
-            ctx.sid.writeRegs(&registers);
-
-            const cycles: f64 =
-                @floatFromInt(ctx.sid_player.cyclesToNextPlay());
-            ctx.samples_to_play += cycles * samples_per_cycle;
-            ctx.frame_counter += 1;
-            continue;
-        }
-
-        const due: usize = @intFromFloat(ctx.samples_to_play);
-        const samples = @min(due, ctx.buffer.len - pos);
-        // more cycles than needed (22.3 per sample): it stops after `samples`
-        _ = ctx.sid.clock(
-            @intCast(samples * 32),
-            ctx.buffer[pos .. pos + samples],
-        );
-        pos += samples;
-        ctx.samples_to_play -= @floatFromInt(samples);
-    }
-}
-
 fn playerThreadFunc(ctx: *AudioContext) !void {
     while (ctx.playing) {
         {
             ctx.mutex.lock();
             defer ctx.mutex.unlock();
             if (!ctx.buf_ready) {
-                fillBuffer(ctx) catch |err| {
-                    try stdout.print("[PLAYER] sidPlay error: {}\n", .{err});
+                ctx.renderer.render(&ctx.buffer) catch |err| {
+                    try stdout.print("[PLAYER] error: {}\n", .{err});
                     try stdout.flush();
                     ctx.playing = false;
                     return;
                 };
                 ctx.buf_ready = true;
+                ctx.buffer_counter += 1;
             }
         }
         // wait until SDL consumes the buffer
@@ -126,32 +93,35 @@ pub fn main() !void {
     try sid_file.load(gpa, sid_filename);
     try sid_file.printHeader();
 
-    // Create SidPlayer with C64 emulation
-    var sid_player = try SidPlayer.init(gpa, sid_file);
-
-    // Initialize the song (use start_song from header, 0-indexed)
-    const song_number = sid_file.header.start_song - 1;
-    try stdout.print("[SID PLAYER] Initializing song #{d}\n", .{song_number});
-    try sid_player.sidInit(song_number);
-    try stdout.print("[SID PLAYER] Play rate: {d:.3} Hz\n", .{
-        sid_player.playRate(),
-    });
-
-    // Create audio Sid for rendering
+    // Create audio Sid for rendering, with the chip the tune is made for
     var audio_sid = try Sid.init("audio_sid");
     defer audio_sid.deinit();
-    _ = audio_sid.setChipModel("MOS8580");
+    _ = audio_sid.setChipModel(sid_file.chipModel());
     audio_sid.setSamplingRate(sampling_rate);
+
+    // The renderer runs the tune on an emulated C64
+    var renderer = try SidRenderer.init(gpa, sid_file, audio_sid);
+    defer renderer.deinit();
+
+    // Start the song (use start_song from header, 0-indexed)
+    const song_number = sid_file.header.start_song - 1;
+    try stdout.print("[SID PLAYER] Starting song #{d}, chip: {s}\n", .{
+        song_number,
+        sid_file.chipModel(),
+    });
+    renderer.start(song_number) catch |err| {
+        try stdout.print("[ERROR] Cannot play this tune: {}\n", .{err});
+        try stdout.flush();
+        return err;
+    };
 
     // Create audio context with single buffer
     var audio_ctx = AudioContext{
-        .sid = audio_sid,
-        .sid_player = sid_player,
+        .renderer = renderer,
         .mutex = std.Thread.Mutex{},
         .buffer = [_]i16{0} ** 4096,
         .buf_ready = false,
-        .samples_to_play = 0,
-        .frame_counter = 0,
+        .buffer_counter = 0,
         .playing = true,
     };
 
@@ -209,8 +179,8 @@ pub fn main() !void {
     audio_ctx.playing = false;
     SDL.SDL_PauseAudioDevice(dev, 1);
     try stdout.print(
-        "[SID PLAYER] Stopped. Frames played: {d}\n",
-        .{audio_ctx.frame_counter},
+        "[SID PLAYER] Stopped. Audio buffers played: {d}\n",
+        .{audio_ctx.buffer_counter},
     );
     try stdout.flush();
 }

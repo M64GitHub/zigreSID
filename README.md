@@ -37,6 +37,8 @@ The generated audio can be played in real-time or exported as high-quality `.wav
   
 - **Fully Integrated in Zig** – A seamless Zig-native implementation, making SID emulation more accessible than ever!
   
+- **RSID Support** – Plays RSID files with samples (digis), raster splits, and players that never return from init, on an emulated C64 with real interrupts.
+
 - **Raster and CIA Timing** – Plays `.sid` tunes at their own speed: once per frame, multispeed, or any tempo set with a CIA timer.
 
 - **Powered by reSID** – Uses the proven reSID C++ library for high-quality sound emulation. ([reSID on GitHub](https://github.com/daglem/reSID))
@@ -214,7 +216,7 @@ Each example is built automatically and placed in `zig-out/bin/`.
 | `siddump-wav-writer`        | Generate a SID-based PCM buffer and save it as a `.wav` file.                   | `src/examples/wav-writer-example.zig`              |
 | `sid-render-audio`          | Generate a raw SID PCM buffer and play it directly using `SDL_QueueAudio()`.    | `src/examples/render-audio-example.zig`            |
 | `sid-dump`                  | Convert `.sid` files into SID register dumps for further processing.             | `src/examples/sidfile-dump.zig`                    |
-| `zigreSID-play-sidfile`     | Play a `.sid` file in real time, with 6510 CPU emulation.                       | `src/examples/sid-player.zig`                      |
+| `zigreSID-play-sidfile`     | Play a `.sid` file (PSID or RSID) in real time, on an emulated C64.             | `src/examples/sid-player.zig`                      |
 
 ### **Where to Find the Executables?**
 After building the project, the compiled executables are placed in:
@@ -543,6 +545,30 @@ This project bridges the gap between C++, C, and Zig:
   const regs = sid.getRegs(); // Returns [25]u8 array
   ```  
 
+#### About the **SidRenderer**: play any `.sid` file
+`SidRenderer` turns a `.sid` file into audio, in buffers of any size. It is the easiest way to play a tune, and the only one that plays RSID files:
+
+```zig
+var sid_file = SidFile.init();
+try sid_file.load(allocator, "music.sid");
+
+var sid = try Sid.init("sid");
+_ = sid.setChipModel(sid_file.chipModel()); // 6581 or 8580, as the tune wants it
+
+var renderer = try SidRenderer.init(allocator, sid_file, sid);
+defer renderer.deinit();
+try renderer.start(sid_file.header.start_song - 1);
+
+var buffer: [4096]i16 = undefined;
+while (playing) {
+    try renderer.render(&buffer); // the next 4096 samples, mono
+}
+```
+
+- **Tunes with a play address** are called at their own rate, with a `SidPlayer` (see below).
+- **RSID files, and PSID files without a play address**, run on the C64 of zig64, with CIA timers, raster interrupts and NMI. Every write reaches reSID in its exact cycle, so samples sound right.
+- **Not supported**: RSID files that are BASIC programs (`error.BasicNotSupported`), and the second and third SID of 2SID and 3SID tunes, which stay silent. There are no ROMs: tunes that call the KERNAL for more than interrupts can be a bit off.
+
 #### About the **SidPlayer**: raster and CIA timing
 A `.sid` tune is played by calling its play routine again and again. Most tunes do this once per video frame (50.125 Hz on PAL). Others use a **CIA timer**, for multispeed (100 Hz, 200 Hz, ...) or for a free tempo. `SidPlayer` handles both, and tells you when the next call is due:
 
@@ -587,7 +613,7 @@ To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` firs
 | 25   | 3 bytes, 0                      |
 | 28   | u32: C64 cycles until the next frame |
 
-**Tunes without a play address** install their own interrupt handler. They work if they are driven by one raster interrupt per frame and/or the timers of CIA 1. Not supported yet: several raster interrupts per frame, NMI (sample) playback, and tunes whose init routine never returns, which is the case for many RSID files. `sidInit()` returns an error for the last group.
+**Tunes without a play address** install their own interrupt handler. `SidPlayer` and `sid-dump` handle them if they are driven by one raster interrupt per frame and/or the timers of CIA 1. For everything else (several raster interrupts per frame, samples, and init routines that never return, so most RSID files) use the `SidRenderer`.
 
 <br>
 

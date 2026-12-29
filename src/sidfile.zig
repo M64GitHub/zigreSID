@@ -88,6 +88,11 @@ pub const SidFile = struct {
         return self.header.id[0] == 'R';
     }
 
+    /// An RSID that is started by a BASIC program.
+    pub fn isBasic(self: *const SidFile) bool {
+        return self.isRsid() and self.header.flags & 2 != 0;
+    }
+
     /// true: the song (0-based) is timed by CIA 1 timer A,
     /// false: it plays once per video frame.
     pub fn isCiaTimed(self: *const SidFile, song: u16) bool {
@@ -100,6 +105,40 @@ pub const SidFile = struct {
     pub fn isNtsc(self: *const SidFile) bool {
         // version 1 has no flags, there the tune data starts at this place
         return self.header.version >= 2 and (self.header.flags >> 2) & 3 == 2;
+    }
+
+    /// Clock of the C64 this tune is made for, in Hz.
+    pub fn clockRate(self: *const SidFile) f64 {
+        return if (self.isNtsc()) 1022727 else 985248;
+    }
+
+    /// The chip this tune is made for, for `Sid.setChipModel()`. Tunes that
+    /// don't say, or play on both, get the older one.
+    pub fn chipModel(self: *const SidFile) [*:0]const u8 {
+        const mos8580 = self.header.version >= 2 and
+            (self.header.flags >> 4) & 3 == 2;
+        return if (mos8580) "MOS8580" else "MOS6581";
+    }
+
+    /// Address of the second (0) or third (1) SID, null if there is none.
+    pub fn extraSidAddress(self: *const SidFile, index: u1) ?u16 {
+        if (self.header.version < 3 + @as(u16, index)) return null;
+        const middle = self.data[0x7A + @as(usize, index)];
+        return if (middle == 0) null else 0xD000 | @as(u16, middle) << 4;
+    }
+
+    /// The program, and where it belongs in memory.
+    pub fn getProgram(self: *const SidFile) struct {
+        address: u16,
+        data: []const u8,
+    } {
+        const data = self.getSidDataSlice();
+        if (self.header.load_address != 0)
+            return .{ .address = self.header.load_address, .data = data };
+        return .{
+            .address = std.mem.readInt(u16, data[0..2], .little),
+            .data = data[2..],
+        };
     }
 
     pub fn getName(self: *SidFile) []const u8 {

@@ -226,6 +226,18 @@ pub fn build(b: *std.Build) void {
     mod_resid.addImport("resid_sdl", mod_resid_sdl);
     mod_resid.addImport("resid_mixer", mod_resid_mixer);
     mod_resid.addImport("sidplayer", mod_sidplayer);
+
+    // sidrenderer
+    const mod_sidrenderer = b.addModule("sidrenderer", .{
+        .root_source_file = b.path("src/sidrenderer.zig"),
+        .imports = &.{
+            .{ .name = "sidfile", .module = mod_sidfile },
+            .{ .name = "sidplayer", .module = mod_sidplayer },
+            .{ .name = "resid_cpp", .module = mod_resid_cpp },
+            .{ .name = "zig64", .module = mod_zig64 },
+        },
+    });
+    mod_resid.addImport("sidrenderer", mod_sidrenderer);
     mod_resid.addImport("zig64", mod_zig64);
     mod_resid.addIncludePath(b.path("resid-cpp")); // Source path for local build
     mod_resid.addIncludePath(.{

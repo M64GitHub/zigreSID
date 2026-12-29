@@ -20,12 +20,20 @@ public:
     void SetSamplingRate(int r);
     int GetSamplingRate() const;
     void SetFrameRate(double hz);
+    void SetClockRate(double hz);
+    void Reset();
 
     void WriteRegs(unsigned char *regs, int len);
     unsigned char *GetRegs();
 
     // dumb audio rendering, not frame aware
     int Clock(unsigned int cycles, short *buf, int buflen);
+    // fills the whole buffer, however many cycles that takes
+    void ClockSamples(short *buf, int buflen);
+
+    // direct access to the chip, in the cycle it has been clocked to
+    void WriteReg(int reg, unsigned char value);
+    unsigned char ReadReg(int reg);
 
     // calculated CONSTANTS
     // no getters for fast access
@@ -40,6 +48,7 @@ private:
     chip_model model;
     int sampling_rate;
     double frame_rate;
+    double clock_rate;
     unsigned char shadow_regs[32];
 };
 

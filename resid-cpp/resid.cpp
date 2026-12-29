@@ -4,7 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
-ReSID::ReSID(const char *n) : sampling_rate(44100), frame_rate(50.0)
+ReSID::ReSID(const char *n) : sampling_rate(44100), frame_rate(50.0),
+                               clock_rate(985248)
 {
     strncpy(name, n, 1024);
     SetSamplingRate(sampling_rate);
@@ -50,7 +51,7 @@ bool ReSID::SetChipModel(const char *m)
 void ReSID::SetSamplingRate(int r)
 {
     sampling_rate = r;
-    sid.set_sampling_parameters(985248, SAMPLE_RESAMPLE_INTERPOLATE,
+    sid.set_sampling_parameters(clock_rate, SAMPLE_RESAMPLE_INTERPOLATE,
                                 sampling_rate);
     precalc_constants();
 }
@@ -66,6 +67,32 @@ void ReSID::SetFrameRate(double hz)
     if (!(hz > 0.0)) return;
     frame_rate = hz;
     precalc_constants();
+}
+
+// clock of the C64: 985248 Hz (PAL, the default) or 1022727 Hz (NTSC)
+void ReSID::SetClockRate(double hz)
+{
+    if (!(hz > 0.0) || hz == clock_rate) return;
+    clock_rate = hz;
+    sid.set_sampling_parameters(clock_rate, SAMPLE_RESAMPLE_INTERPOLATE,
+                                sampling_rate);
+}
+
+void ReSID::Reset()
+{
+    sid.reset();
+    memset(shadow_regs, 0, sizeof(shadow_regs));
+}
+
+void ReSID::WriteReg(int reg, unsigned char value)
+{
+    sid.write(reg, value);
+    shadow_regs[reg & 31] = value;
+}
+
+unsigned char ReSID::ReadReg(int reg)
+{
+    return sid.read(reg);
 }
 
 void ReSID::WriteRegs(unsigned char *regs, int len)
@@ -87,6 +114,15 @@ int ReSID::Clock(unsigned int cycles, short *buf, int buflen)
 {
     cycle_count delta_t = cycles;
     return sid.clock(delta_t, buf, buflen);
+}
+
+void ReSID::ClockSamples(short *buf, int buflen)
+{
+    // it stops when the buffer is full: more cycles than needed do no harm
+    if (buflen <= 0) return;
+    cycle_count delta_t =
+        (cycle_count)((buflen + 1) * (clock_rate / sampling_rate + 1.0));
+    sid.clock(delta_t, buf, buflen);
 }
 
 // --

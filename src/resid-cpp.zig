@@ -39,6 +39,27 @@ pub const Sid = struct {
         Cpp.ReSID_setFrameRate(self.ptr, hz);
     }
 
+    /// Clock of the C64 in Hz, see `SidFile.clockRate()`. PAL by default.
+    pub fn setClockRate(self: *Sid, hz: f64) void {
+        Cpp.ReSID_setClockRate(self.ptr, hz);
+    }
+
+    /// Silence, all registers 0. Keeps the chip model and the rates.
+    pub fn reset(self: *Sid) void {
+        Cpp.ReSID_reset(self.ptr);
+    }
+
+    /// Writes one register now. `writeRegs()` skips unchanged values, this
+    /// does not.
+    pub fn writeReg(self: *Sid, reg: u5, value: u8) void {
+        Cpp.ReSID_writeReg(self.ptr, reg, value);
+    }
+
+    /// Reads one register now, e.g. the output of voice 3 (27, $D41B).
+    pub fn readReg(self: *Sid, reg: u5) u8 {
+        return Cpp.ReSID_readReg(self.ptr, reg);
+    }
+
     pub fn writeRegs(self: *Sid, regs: *[25]u8) void {
         Cpp.ReSID_writeRegs(self.ptr, regs, 25);
     }
@@ -51,6 +72,11 @@ pub const Sid = struct {
     pub fn clock(self: *Sid, cycle_count: u32, buf: []i16) i32 {
         const buflen: c_int = @intCast(buf.len);
         return Cpp.ReSID_clock(self.ptr, cycle_count, buf.ptr, buflen);
+    }
+
+    /// Fills the whole buffer.
+    pub fn clockSamples(self: *Sid, buf: []i16) void {
+        Cpp.ReSID_clockSamples(self.ptr, buf.ptr, @intCast(buf.len));
     }
 };
 

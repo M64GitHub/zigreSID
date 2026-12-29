@@ -4,6 +4,7 @@ pub const SidFile = @import("sidfile").SidFile;
 pub const WavWriter = @import("wavwriter").WavWriter;
 pub const WavLoader = @import("wavloader").WavLoader;
 pub const WavData = @import("wavloader").WavData;
+pub const SidRenderer = @import("sidrenderer").SidRenderer;
 pub const TimedDump = @import("timeddump").TimedDump;
 pub const SidPlayer = @import("sidplayer").SidPlayer;
 pub const Sid = @import("resid_cpp").Sid; // simplified C++ wrapper for reSID
