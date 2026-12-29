@@ -9,8 +9,8 @@
             .hash = "flagz-1.1.0-vdU1bLhJAQBcZ9qTy1SfJBLoYihjq32fjHjVLR9x_WXV",
         },
         .zig64 = .{
-            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.8.0.tar.gz",
-            .hash = "zig64-0.8.0-OrrYOvEjBQCZz6-yZ6ASGyieevf9iPjrzznSt9Le603f",
+            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.9.0.tar.gz",
+            .hash = "zig64-0.9.0-OrrYOiguBgCy69gZoKWQIsOofyJRZ64i-LvCFqoLpvjC",
         },
     },
     .paths = .{
