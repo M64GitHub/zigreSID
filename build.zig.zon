@@ -1,6 +1,6 @@
 .{
     .name = .resid,
-    .version = "0.5.0",
+    .version = "0.7.0",
     .minimum_zig_version = "0.15.0",
     .fingerprint = 0xe19fe0252e645809,
     .dependencies = .{
@@ -9,8 +9,8 @@
             .hash = "flagz-1.1.0-vdU1bLhJAQBcZ9qTy1SfJBLoYihjq32fjHjVLR9x_WXV",
         },
         .zig64 = .{
-            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.7.0.tar.gz",
-            .hash = "zig64-0.7.0-OrrYOmcuBAD1Wv_vtxJLZO_L7demYH9578RYXA9_yddA",
+            .url = "https://github.com/M64GitHub/zig64/archive/refs/tags/v0.8.0.tar.gz",
+            .hash = "zig64-0.8.0-OrrYOvEjBQCZz6-yZ6ASGyieevf9iPjrzznSt9Le603f",
         },
     },
     .paths = .{
