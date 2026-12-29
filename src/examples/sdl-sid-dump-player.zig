@@ -26,8 +26,8 @@ pub fn main() !void {
     var read_buf: [1]u8 = undefined;
     var stdin_reader = std.fs.File.stdin().reader(&read_buf);
     const reader: *std.io.Reader = &stdin_reader.interface;
-    var slices = [_][]u8{&read_buf};
-    _ = reader.readVec(&slices) catch 0;
+    // takeByte waits for input (a single readVec can return 0 bytes at once)
+    _ = reader.takeByte() catch 0;
 
     player.stop();
 }
