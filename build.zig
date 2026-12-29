@@ -198,6 +198,11 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/sidfile.zig"),
     });
 
+    // timeddump
+    const mod_timeddump = b.addModule("timeddump", .{
+        .root_source_file = b.path("src/timeddump.zig"),
+    });
+
     // sidplayer
     const mod_sidplayer = b.addModule("sidplayer", .{
         .root_source_file = b.path("src/sidplayer.zig"),
@@ -214,6 +219,7 @@ pub fn build(b: *std.Build) void {
         .root_source_file = b.path("src/resid.zig"),
     });
     mod_resid.addImport("sidfile", mod_sidfile);
+    mod_resid.addImport("timeddump", mod_timeddump);
     mod_resid.addImport("wavwriter", mod_wavwriter);
     mod_resid.addImport("wavloader", mod_wavloader);
     mod_resid.addImport("resid_cpp", mod_resid_cpp);

@@ -569,6 +569,24 @@ while (playing) {
 
 To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` first. On your own hardware, set your timer to this rate.
 
+**Timed dumps (`.tdmp`)** are for tunes that change their tempo while they play. `sid-dump song.sid song.tdmp 3000 --timed` stores the time until the next frame with each frame. The `DumpPlayer` recognizes them, just load them like a `.dmp`. Header and frames have 32 bytes each, all numbers are little-endian:
+
+| **Header** | |
+|------|---------------------------------|
+| 0    | `SIDT`                          |
+| 4    | version, 1                      |
+| 5    | flags, bit 0: NTSC tune         |
+| 6    | 2 bytes, 0                      |
+| 8    | u32: C64 clock in Hz            |
+| 12   | u32: number of frames           |
+| 16   | 16 bytes, 0                     |
+
+| **Frame** | |
+|------|---------------------------------|
+| 0    | 25 SID registers, `$D400-$D418` |
+| 25   | 3 bytes, 0                      |
+| 28   | u32: C64 cycles until the next frame |
+
 **Tunes without a play address** install their own interrupt handler. They work if they are driven by one raster interrupt per frame and/or the timers of CIA 1. Not supported yet: several raster interrupts per frame, NMI (sample) playback, and tunes whose init routine never returns, which is the case for many RSID files. `sidInit()` returns an error for the last group.
 
 <br>

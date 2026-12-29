@@ -13,7 +13,8 @@ public:
     ReSIDDmpPlayer(ReSID *r);
     ~ReSIDDmpPlayer();
 
-    // set sid dump to playback
+    // set sid dump to playback: raw frames of 25 registers, or a timed dump
+    // (see src/timeddump.zig), which is recognized by its header
     void SetDmp(unsigned char *dump, unsigned int len);
     int LoadDmp(unsigned char *filename);
 
@@ -50,6 +51,9 @@ public:
 private:
     unsigned int dmp_idx; // inted into played sid dump
     int set_next_regs();  // called on each frame by fill_audio_buffer
+
+    // samples to play a frame for. rest: fraction carried to the next frame
+    int frame_samples(const unsigned char *frame, double *rest);
     void clock_samples(int samples, short *buffer);
 
     ReSID *R;
@@ -59,6 +63,10 @@ private:
     unsigned char *dmp;
     unsigned int dmp_len;
     int samples2do; // 882
+    double samples_rest;
+
+    unsigned int frame_size; // 25, timed dump: 32
+    unsigned int timed_clock; // C64 clock of a timed dump in Hz, 0: raw dump
 };
 
 #endif

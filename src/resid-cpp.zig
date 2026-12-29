@@ -32,7 +32,8 @@ pub const Sid = struct {
     }
 
     /// How many register sets per second a DumpPlayer plays, 50 by default.
-    /// For dumps of CIA timed tunes: the play rate shown by sid-dump.
+    /// For raw dumps of CIA timed tunes: the play rate shown by sid-dump.
+    /// Timed dumps (.tdmp) have their own timing and ignore it.
     /// Set it before playback starts.
     pub fn setFrameRate(self: *Sid, hz: f64) void {
         Cpp.ReSID_setFrameRate(self.ptr, hz);
@@ -106,6 +107,7 @@ pub const DumpPlayer = struct {
         return Cpp.ReSIDDmpPlayer_fillAudioBuffer(self.ptr);
     }
 
+    /// Takes raw dumps (25 registers per frame) and timed dumps (TimedDump).
     pub fn setDmp(self: *DumpPlayer, dump: []u8) void {
         self.dump = dump;
         Cpp.ReSIDDmpPlayer_setdmp(

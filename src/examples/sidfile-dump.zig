@@ -3,6 +3,7 @@ const ReSid = @import("resid");
 
 const SidFile = ReSid.SidFile;
 const SidPlayer = ReSid.SidPlayer;
+const TimedDump = ReSid.TimedDump;
 
 pub const CsvFormat = enum { hex, decimal };
 
@@ -11,6 +12,7 @@ pub const ParsedArgs = struct {
     output_filename: []const u8,
     max_frames: usize,
     dbg_enabled: bool,
+    timed: bool,
     csv_enabled: bool,
     csv_format: CsvFormat,
     wav_output: ?[]const u8,
@@ -35,6 +37,8 @@ fn printUsage() void {
         \\
         \\Options:
         \\  --debug         Print register values for each frame during capture
+        \\  --timed         Store the time until the next frame with each frame, for tunes
+        \\                  that change their tempo (.tdmp format, or a column in CSV)
         \\  --csv-dec       Output as CSV with decimal values
         \\  --csv-hex       Output as CSV with hexadecimal values
         \\  --wav <file>    Also generate a WAV audio file
@@ -42,6 +46,7 @@ fn printUsage() void {
         \\
         \\Examples:
         \\  sid-dump song.sid song.dmp 3000
+        \\  sid-dump song.sid song.tdmp 3000 --timed
         \\  sid-dump song.sid song.csv 1500 --csv-hex
         \\  sid-dump song.sid song.dmp 6000 --wav song.wav --debug
         \\
@@ -58,6 +63,8 @@ pub fn main() !void {
     // allocate output dump
     const dump_size = args.max_frames * 25; // 25 registers per frame
     var sid_dump = try gpa.alloc(u8, dump_size);
+    // C64 cycles from each frame to the next one
+    const frame_cycles = try gpa.alloc(u32, args.max_frames);
 
     // init sidfile
     var sid_file = SidFile.init();
@@ -89,6 +96,7 @@ pub fn main() !void {
         try player.sidPlay();
         const cycles = player.cyclesToNextPlay();
         cycles_total += cycles;
+        frame_cycles[frame] = cycles;
         // the first call may still set up the timer
         if (frame > 0) {
             cycles_min = @min(cycles_min, cycles);
@@ -116,6 +124,10 @@ pub fn main() !void {
                     "while playing ({d} to {d} C64 cycles per frame)\n",
                 .{ frames / seconds, cycles_min, cycles_max },
             );
+            if (!args.timed) try stdout.print(
+                "[EXE] Use --timed to store the time of each frame\n",
+                .{},
+            );
         }
         try stdout.print("[EXE] Length: {d:.1} seconds\n", .{seconds});
     }
@@ -125,6 +137,7 @@ pub fn main() !void {
         try writeCsvDump(
             args.output_filename,
             sid_dump,
+            if (args.timed) frame_cycles else null,
             args.max_frames,
             args.csv_format,
         );
@@ -133,7 +146,21 @@ pub fn main() !void {
         // write dump to output file
         var file = try std.fs.cwd().createFile(args.output_filename, .{});
         defer file.close();
-        try file.writeAll(sid_dump);
+        if (args.timed) {
+            var write_buf: [4096]u8 = undefined;
+            var file_writer = file.writer(&write_buf);
+            const writer = &file_writer.interface;
+            try writer.writeAll(&TimedDump.header(
+                @intFromFloat(player.clockRate()),
+                @intCast(args.max_frames),
+                sid_file.isNtsc(),
+            ));
+            for (frame_cycles, 0..) |cycles, frame| {
+                const registers = sid_dump[frame * 25 ..][0..25].*;
+                try writer.writeAll(&TimedDump.frame(registers, cycles));
+            }
+            try writer.flush();
+        } else try file.writeAll(sid_dump);
         try stdout.print(
             "[EXE] SID binary dump saved to {s}!\n",
             .{args.output_filename},
@@ -171,6 +198,7 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
         .output_filename = try allocator.dupe(u8, args[2]),
         .max_frames = try std.fmt.parseInt(usize, args[3], 10),
         .dbg_enabled = false,
+        .timed = false,
         .csv_enabled = false,
         .wav_output = null,
         .csv_format = .decimal,
@@ -180,6 +208,8 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--debug")) {
             parsed.dbg_enabled = true;
+        } else if (std.mem.eql(u8, args[i], "--timed")) {
+            parsed.timed = true;
         } else if (std.mem.eql(u8, args[i], "--csv-hex")) {
             parsed.csv_enabled = true;
             parsed.csv_format = .hex;
@@ -213,7 +243,7 @@ fn hexDumpRegisters(frame: usize, registers: []const u8) void {
     stdout.print("\n", .{}) catch return;
 }
 
-fn writeCsvDump(output_filename: []const u8, sid_dump: []const u8, max_frames: usize, format: CsvFormat) !void {
+fn writeCsvDump(output_filename: []const u8, sid_dump: []const u8, frame_cycles: ?[]const u32, max_frames: usize, format: CsvFormat) !void {
     var file = try std.fs.cwd().createFile(output_filename, .{});
     defer file.close();
 
@@ -223,11 +253,14 @@ fn writeCsvDump(output_filename: []const u8, sid_dump: []const u8, max_frames: u
     const writer: *std.io.Writer = &file_writer.interface;
 
     // Write CSV header
-    try writer.writeAll("Frame, R00, R01, R02, ..., R24\n");
+    try writer.writeAll("Frame, ");
+    if (frame_cycles != null) try writer.writeAll("Cycles, ");
+    try writer.writeAll("R00, R01, R02, ..., R24\n");
 
     // Write each frame's registers in CSV format
     for (0..max_frames) |frame| {
         try writer.print("{d}, ", .{frame});
+        if (frame_cycles) |cycles| try writer.print("{d}, ", .{cycles[frame]});
         for (0..25) |r| {
             switch (format) {
                 .hex => try writer.print("{X:02}", .{sid_dump[frame * 25 + r]}),

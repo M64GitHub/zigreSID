@@ -4,8 +4,18 @@
 #include "resid-dmpplayer-ctx.h"
 #include <string.h>
 
+static const unsigned int NUM_REGS = 25;
+static const unsigned int TIMED_HEADER_SIZE = 32;
+static const unsigned int TIMED_FRAME_SIZE = 32;
+
+static unsigned int read_u32(const unsigned char *p)
+{
+    return p[0] | (p[1] << 8) | (p[2] << 16) | ((unsigned int)p[3] << 24);
+}
+
 ReSIDDmpPlayer::ReSIDDmpPlayer(ReSID *r)
-    : R(r), dmp(0), dmp_idx(0), dmp_len(0), samples2do(0)
+    : R(r), dmp(0), dmp_idx(0), dmp_len(0), samples2do(0), samples_rest(0),
+      frame_size(NUM_REGS), timed_clock(0)
 {
     D = new DmpPlayerContext();
 
@@ -29,6 +39,28 @@ void ReSIDDmpPlayer::SetDmp(unsigned char *dump, unsigned int len)
 {
     dmp = dump;
     dmp_len = len;
+    frame_size = NUM_REGS;
+    timed_clock = 0;
+
+    if (dump && len >= TIMED_HEADER_SIZE && !memcmp(dump, "SIDT\x01", 5) &&
+        read_u32(dump + 8) != 0) {
+        timed_clock = read_u32(dump + 8);
+        frame_size = TIMED_FRAME_SIZE;
+        dmp += TIMED_HEADER_SIZE;
+        dmp_len -= TIMED_HEADER_SIZE;
+    }
+}
+
+int ReSIDDmpPlayer::frame_samples(const unsigned char *frame, double *rest)
+{
+    if (!timed_clock) return R->SAMPLES_PER_FRAME;
+
+    double samples =
+        (double)read_u32(frame + 28) * R->GetSamplingRate() / timed_clock +
+        *rest;
+    int whole = (int)samples;
+    *rest = samples - whole;
+    return whole;
 }
 
 // Clock() stops when it has all samples: give it more cycles than it needs.
@@ -57,7 +89,6 @@ void ReSIDDmpPlayer::Play()
     D->buf_ptr_playing = 0;
     D->buf_ptr_next = D->buf1;
     set_next_regs();
-    samples2do = R->SAMPLES_PER_FRAME;
     FillAudioBuffer();
     D->buf_lock = false;
 
@@ -93,9 +124,6 @@ void ReSIDDmpPlayer::Reset()
     D->buf_calculated = false;
     D->buf_lock = false;
 
-    // Reset samples counter
-    samples2do = R->SAMPLES_PER_FRAME;
-
     // Refill first buffer with data from beginning
     set_next_regs();
     FillAudioBuffer();
@@ -114,14 +142,16 @@ void ReSIDDmpPlayer::UpdateExternal(bool b)
 
 int ReSIDDmpPlayer::set_next_regs()
 {
-    // dmp format stores 25 reg vals
-    int numregs = 25;
-
     if (!dmp || !dmp_len) return 2;
-    if ((dmp_idx + numregs) > dmp_len) return 1;
+    if (dmp_idx == 0) samples_rest = 0;
+    if ((dmp_idx + frame_size) > dmp_len) {
+        samples2do = R->SAMPLES_PER_FRAME;
+        return 1;
+    }
 
-    R->WriteRegs(dmp + dmp_idx, numregs);
-    dmp_idx += numregs;
+    R->WriteRegs(dmp + dmp_idx, NUM_REGS);
+    samples2do = frame_samples(dmp + dmp_idx, &samples_rest);
+    dmp_idx += frame_size;
 
     return 0;
 }
@@ -137,7 +167,6 @@ bool ReSIDDmpPlayer::FillAudioBuffer()
         clock_samples(samples2do, D->buf_ptr_next + bufpos);
         bufpos += samples2do;
         D->stat_framectr++;
-        samples2do = R->SAMPLES_PER_FRAME;
         if (set_next_regs()) return true; // end of dmp reached
     }
 
@@ -159,16 +188,17 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
     unsigned long bufpos = 0;
     unsigned long remainder = 0;
     int l_samples2do = R->SAMPLES_PER_FRAME;
+    double l_rest = 0;
 
     memset(buffer, 0, buf_size);
 
     if (!dmp || !dmp_len) return 0;
-    if ((25 * (start_step + num_steps)) > dmp_len) return 0;
+    if ((frame_size * (start_step + num_steps)) > dmp_len) return 0;
 
     // skip to start_pos
     for (int i = 0; i < ((int)start_step - 1); i++) {
-        if ((my_dmp_idx + 25) > dmp_len) return 0;
-        my_dmp_idx += 25;
+        if ((my_dmp_idx + frame_size) > dmp_len) return 0;
+        my_dmp_idx += frame_size;
     }
 
     bool end_reached = false;
@@ -176,13 +206,13 @@ unsigned int ReSIDDmpPlayer::RenderAudio(unsigned int start_step,
            steps_done < (num_steps - 1)) {
         clock_samples(l_samples2do, buffer + bufpos);
         bufpos += l_samples2do;
-        l_samples2do = R->SAMPLES_PER_FRAME;
-        if (my_dmp_idx + 25 > dmp_len) {
+        if (my_dmp_idx + frame_size > dmp_len) {
             end_reached = true;
             break;
         }; // end of dmp reached
-        R->WriteRegs(dmp + my_dmp_idx, 25);
-        my_dmp_idx += 25;
+        R->WriteRegs(dmp + my_dmp_idx, NUM_REGS);
+        l_samples2do = frame_samples(dmp + my_dmp_idx, &l_rest);
+        my_dmp_idx += frame_size;
         steps_done++;
     }
 
