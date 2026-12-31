@@ -8,10 +8,14 @@ const SidRenderer = ReSid.SidRenderer;
 
 pub const CsvFormat = enum { hex, decimal };
 
+/// How much of the tune to dump.
+pub const Length = union(enum) { frames: usize, seconds: f64 };
+
 pub const ParsedArgs = struct {
     sid_filename: []const u8,
     output_filename: []const u8,
-    max_frames: usize,
+    length: Length,
+    song: ?u16,
     dbg_enabled: bool,
     timed: bool,
     writes: bool,
@@ -28,22 +32,24 @@ fn printUsage() void {
     stdout.print(
         \\sid-dump - Convert SID music files to register dump format
         \\
-        \\Usage: sid-dump <SID file> <output dump> <frames> [options]
+        \\Usage: sid-dump <SID file> <output dump> <length> [options]
         \\
         \\Required arguments:
         \\  <SID file>      Path to input .sid file
         \\  <output dump>   Path for output dump file (.dmp or .csv)
-        \\  <frames>        Number of frames to capture, one per call of the play routine
+        \\  <length>        A time, as in HVSC's Songlengths.md5: 3:35 or 0:06.500
+        \\                  Or a number of frames, one per call of the play routine
         \\                  (50 frames ≈ 1 second at PAL rate, CIA timed tunes have their
         \\                  own rate, which is printed)
         \\
         \\Options:
+        \\  --song <n>      Which song of the file, from 1 (default: its start song)
         \\  --debug         Print register values for each frame during capture
         \\  --timed         Store the time until the next frame with each frame, for tunes
         \\                  that change their tempo (.tdmp format, or a column in CSV)
         \\  --writes        Record every single SID write with its exact time (.wdmp format).
-        \\                  For RSID files, samples, and everything else. Here, <frames>
-        \\                  are always video frames
+        \\                  For RSID files, samples, and everything else. Here, a number
+        \\                  of frames always means video frames
         \\  --csv-dec       Output as CSV with decimal values
         \\  --csv-hex       Output as CSV with hexadecimal values
         \\  --wav <file>    Also generate a WAV audio file
@@ -51,7 +57,8 @@ fn printUsage() void {
         \\
         \\Examples:
         \\  sid-dump song.sid song.dmp 3000
-        \\  sid-dump song.sid song.tdmp 3000 --timed
+        \\  sid-dump song.sid song.tdmp 3:35 --timed
+        \\  sid-dump song.sid song2.tdmp 0:41 --timed --song 2
         \\  sid-dump song.sid song.wdmp 3000 --writes
         \\  sid-dump song.sid song.csv 1500 --csv-hex
         \\  sid-dump song.sid song.dmp 6000 --wav song.wav --debug
@@ -66,11 +73,10 @@ pub fn main() !void {
     // parse commandline
     const args = try parseCommandLine(gpa);
 
-    // allocate output dump
-    const dump_size = args.max_frames * 25; // 25 registers per frame
-    var sid_dump = try gpa.alloc(u8, dump_size);
+    // the dump, 25 registers per frame
+    var sid_dump = std.ArrayList(u8){};
     // C64 cycles from each frame to the next one
-    const frame_cycles = try gpa.alloc(u32, args.max_frames);
+    var frame_cycles = std.ArrayList(u32){};
 
     // init sidfile
     var sid_file = SidFile.init();
@@ -87,7 +93,19 @@ pub fn main() !void {
     // print file info
     try sid_file.printHeader();
 
-    if (args.writes) return dumpWrites(gpa, sid_file, args);
+    const song = args.song orelse sid_file.header.start_song;
+    if (song < 1 or song > sid_file.header.num_songs) {
+        try stdout.print("[ERROR] There is no song {d}, the file has {d}\n", .{
+            song, sid_file.header.num_songs,
+        });
+        try stdout.flush();
+        return error.NoSuchSong;
+    }
+    try stdout.print("[EXE] song {d} of {d}\n", .{
+        song, sid_file.header.num_songs,
+    });
+
+    if (args.writes) return dumpWrites(gpa, sid_file, song - 1, args);
     if (sid_file.isRsid()) try stdout.print(
         "[EXE] This is an RSID file, use --writes to record it exactly\n",
         .{},
@@ -97,32 +115,37 @@ pub fn main() !void {
     var player = try SidPlayer.init(gpa, sid_file);
 
     // call sid init
-    try player.sidInit(sid_file.header.start_song - 1);
+    try player.sidInit(song - 1);
 
     // loop call sid play, fill the dump
     try stdout.print("[EXE] looping sid play()\n", .{});
     var cycles_total: u64 = 0;
     var cycles_min: u32 = std.math.maxInt(u32);
     var cycles_max: u32 = 0;
-    for (0..args.max_frames) |frame| {
+    var frame: usize = 0;
+    while (switch (args.length) {
+        .frames => |frames| frame < frames,
+        .seconds => |seconds| @as(f64, @floatFromInt(cycles_total)) <
+            seconds * player.clockRate(),
+    }) : (frame += 1) {
         try player.sidPlay();
         const cycles = player.cyclesToNextPlay();
         cycles_total += cycles;
-        frame_cycles[frame] = cycles;
+        try frame_cycles.append(gpa, cycles);
         // the first call may still set up the timer
         if (frame > 0) {
             cycles_min = @min(cycles_min, cycles);
             cycles_max = @max(cycles_max, cycles);
         }
         const sid_registers = player.c64.sid.getRegisters();
-        @memcpy(sid_dump[frame * 25 .. frame * 25 + 25], sid_registers[0..]);
+        try sid_dump.appendSlice(gpa, &sid_registers);
         if (args.dbg_enabled)
             hexDumpRegisters(frame, &sid_registers);
     }
 
     // a dump has no timing information: tell the rate it has to be played at
     if (cycles_total > 0) {
-        const frames: f64 = @floatFromInt(args.max_frames);
+        const frames: f64 = @floatFromInt(frame);
         const seconds = @as(f64, @floatFromInt(cycles_total)) /
             player.clockRate();
         if (cycles_min >= cycles_max) {
@@ -141,16 +164,19 @@ pub fn main() !void {
                 .{},
             );
         }
-        try stdout.print("[EXE] Length: {d:.1} seconds\n", .{seconds});
+        try stdout.print(
+            "[EXE] Length: {d:.1} seconds, {d} frames\n",
+            .{ seconds, frame },
+        );
     }
 
     if (args.csv_enabled) {
         // convert to csv file, and save
         try writeCsvDump(
             args.output_filename,
-            sid_dump,
-            if (args.timed) frame_cycles else null,
-            args.max_frames,
+            sid_dump.items,
+            if (args.timed) frame_cycles.items else null,
+            frame,
             args.csv_format,
         );
     } else {
@@ -164,15 +190,15 @@ pub fn main() !void {
             const writer = &file_writer.interface;
             try writer.writeAll(&TimedDump.header(
                 @intFromFloat(player.clockRate()),
-                @intCast(args.max_frames),
+                @intCast(frame),
                 sid_file.isNtsc(),
             ));
-            for (frame_cycles, 0..) |cycles, frame| {
-                const registers = sid_dump[frame * 25 ..][0..25].*;
+            for (frame_cycles.items, 0..) |cycles, i| {
+                const registers = sid_dump.items[i * 25 ..][0..25].*;
                 try writer.writeAll(&TimedDump.frame(registers, cycles));
             }
             try writer.flush();
-        } else try file.writeAll(sid_dump);
+        } else try file.writeAll(sid_dump.items);
         try stdout.print(
             "[EXE] SID binary dump saved to {s}!\n",
             .{args.output_filename},
@@ -192,6 +218,7 @@ pub fn main() !void {
 fn dumpWrites(
     allocator: std.mem.Allocator,
     sid_file: SidFile,
+    song: u16,
     args: ParsedArgs,
 ) !void {
     var sid = try ReSid.Sid.init("sid-dump");
@@ -200,12 +227,15 @@ fn dumpWrites(
 
     try stdout.print("[EXE] recording all SID writes\n", .{});
     try stdout.flush();
-    const cycles = @as(u64, args.max_frames) * sid_file.frameCycles();
+    const cycles: u64 = switch (args.length) {
+        .frames => |frames| @as(u64, frames) * sid_file.frameCycles(),
+        .seconds => |seconds| @intFromFloat(seconds * sid_file.clockRate()),
+    };
     var dump = SidRenderer.record(
         allocator,
         sid_file,
         sid,
-        sid_file.header.start_song - 1,
+        song,
         cycles,
     ) catch |err| {
         try stdout.print("[ERROR] Cannot record this tune: {}\n", .{err});
@@ -229,6 +259,16 @@ fn dumpWrites(
     try stdout.flush();
 }
 
+/// "3:35" and "3:35.500" are a time, "3000" is a number of frames.
+fn parseLength(text: []const u8) !Length {
+    const colon = std.mem.indexOfScalar(u8, text, ':') orelse
+        return .{ .frames = try std.fmt.parseInt(usize, text, 10) };
+    const minutes = try std.fmt.parseInt(u16, text[0..colon], 10);
+    const seconds = try std.fmt.parseFloat(f64, text[colon + 1 ..]);
+    if (!(seconds >= 0 and seconds < 60)) return error.InvalidLength;
+    return .{ .seconds = @as(f64, @floatFromInt(minutes)) * 60 + seconds };
+}
+
 fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
     const args = try std.process.argsAlloc(allocator);
     defer std.process.argsFree(allocator, args);
@@ -249,7 +289,12 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
     var parsed = ParsedArgs{
         .sid_filename = try allocator.dupe(u8, args[1]),
         .output_filename = try allocator.dupe(u8, args[2]),
-        .max_frames = try std.fmt.parseInt(usize, args[3], 10),
+        .length = parseLength(args[3]) catch {
+            try stdout.print("Error: '{s}' is not a length\n\n", .{args[3]});
+            printUsage();
+            return error.InvalidArguments;
+        },
+        .song = null,
         .dbg_enabled = false,
         .timed = false,
         .writes = false,
@@ -262,6 +307,17 @@ fn parseCommandLine(allocator: std.mem.Allocator) !ParsedArgs {
     while (i < args.len) : (i += 1) {
         if (std.mem.eql(u8, args[i], "--debug")) {
             parsed.dbg_enabled = true;
+        } else if (std.mem.eql(u8, args[i], "--song")) {
+            i += 1;
+            parsed.song = if (i < args.len)
+                std.fmt.parseInt(u16, args[i], 10) catch null
+            else
+                null;
+            if (parsed.song == null) {
+                try stdout.print("Error: --song requires a number\n\n", .{});
+                printUsage();
+                return error.InvalidArguments;
+            }
         } else if (std.mem.eql(u8, args[i], "--timed")) {
             parsed.timed = true;
         } else if (std.mem.eql(u8, args[i], "--writes")) {

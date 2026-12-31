@@ -597,6 +597,8 @@ while (playing) {
 
 To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` first. On your own hardware, set your timer to this rate.
 
+Instead of a number of frames, `sid-dump` takes a time as well, as in HVSC's `Songlengths.md5`: `sid-dump song.sid song.dmp 3:35`. For files with several songs, `--song 2` picks one.
+
 **Timed dumps (`.tdmp`)** are for tunes that change their tempo while they play. `sid-dump song.sid song.tdmp 3000 --timed` stores the time until the next frame with each frame. The `DumpPlayer` recognizes them, just load them like a `.dmp`. Header and frames have 32 bytes each, all numbers are little-endian:
 
 | **Header** | |
@@ -615,7 +617,7 @@ To play such a dump with the `DumpPlayer`, call `sid.setFrameRate(100.249)` firs
 | 25   | 3 bytes, 0                      |
 | 28   | u32: C64 cycles until the next frame |
 
-**Write dumps (`.wdmp`)** store every single SID write with its exact time. They are for RSID files, for samples, and for everything that happens between two frames: `sid-dump song.sid song.wdmp 3000 --writes`. Here, the 3000 frames are video frames, so one minute on PAL. The `DumpPlayer` recognizes them, too. The header has 32 bytes, each write 4 bytes, and all numbers are little-endian:
+**Write dumps (`.wdmp`)** store every single SID write with its exact time. They are for RSID files, for samples, and for everything that happens between two frames: `sid-dump song.sid song.wdmp 3000 --writes`. Here, the 3000 frames are video frames, so one minute on PAL. A time works here, too. The `DumpPlayer` recognizes them, too. The header has 32 bytes, each write 4 bytes, and all numbers are little-endian:
 
 | **Header** | |
 |------|---------------------------------|
